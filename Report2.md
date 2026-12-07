@@ -41,3 +41,123 @@ also write all my questions and your answers in a new implementation nodes
 ```text
 ill answer the questions for recommendations when we get there first start with step 0 so everything is setup to start the project
 ```
+
+**Prompt 4 (interrupted before an answer):**
+
+```text
+i prefer to commit myself. next start with A1
+```
+
+**Prompt 5:**
+
+```text
+i prefer to commit mysfelf. next start with A1 but let me make every decision and explain both options. also let me validate everycode before adding it to the codebase.
+```
+
+**Prompt 6:**
+
+```text
+1 B, 2 A, 3 A, 4 B
+```
+
+**Prompt 7:**
+
+```text
+yes add it and start A2
+```
+
+**Prompt 8:**
+
+```text
+1 A, 2 A, 3 A, and can explain the choice for decision 4 better
+```
+
+**Prompt 9 (interrupted while the code was being written):**
+
+```text
+4 B
+```
+
+**Prompt 10:**
+
+```text
+nevermind do 4A
+```
+
+**Prompt 11:**
+
+```text
+yes add it and start A3
+```
+
+**Prompt 12:**
+
+```text
+B, start A4
+```
+
+**Prompt 13:**
+
+```text
+1 B, but add an overtime limit of the median, so they can't have too long assignments at the end of their shift, 2A,  3B
+```
+
+**Prompt 14:**
+
+```text
+when im on a new session can the start from the same context you have
+```
+
+**Prompt 15:**
+
+```text
+yes add A4, keep both checks, A3 B but keep thinking if it is nessassary later
+```
+
+**Prompt 16:**
+
+```text
+1 B, 2 A, start A5
+```
+
+**Prompt 17:**
+
+```text
+yes add A5 and start A6
+```
+
+**Prompt 18:**
+
+```text
+1 B, 2 B, 3 B
+```
+
+**Prompt 19:**
+
+```text
+yes add A6 and start A7
+```
+
+**Prompt 20:**
+
+```text
+A, yes add the 3 tests
+```
+
+**Prompt 21:**
+
+```text
+yes add A7 and start A8
+```
+
+**Prompt 22:**
+
+```text
+1 A, 2 A, 3 B
+```
+
+**Prompt 23:**
+
+```text
+yes add A8, A, run the baseline
+```

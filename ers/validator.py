@@ -1,18 +1,25 @@
 """Independent validation of a plan against a scenario.
 
 This module deliberately does **not** trust the planner's internal state. Given
-only a scenario folder and a ``plan.json``-shaped list, it re-derives the road
-beliefs and the blocked set, then checks every operational constraint from the
-assignment:
+only a scenario and a ``plan.json``-shaped list, it re-derives the road beliefs
+and the blocked set, groups the plan lines per incident into one *team*, and
+checks every operational constraint:
 
+- every responder and incident exists;
 - the path starts at the responder's current location and ends at the incident;
-- every step of the path is an existing road;
-- no road believed blocked is used;
-- the responder has the required capability;
-- the start time is ≥ the incident timestamp and ≥ the responder's free time;
-- a responder never has two overlapping assignments;
-- each incident is assigned at most once;
-- whether the deadline is met (reported, not required).
+  a responder that was free at the start of a shift is back at its station;
+- every step of the path is an existing road, and no road believed blocked is used;
+- together the team has every required skill;
+- all members depart at the same time, and no responder appears twice;
+  so each incident is served by at most one team;
+- the start time is >= the incident timestamp and >= the responder's free time
+  (a member is busy until the whole team is on scene + ``time_required``), so a
+  responder never has two overlapping assignments;
+- every member is on duty at departure;
+- whether the deadline is met by the whole team (reported, not required).
+
+The overtime limit is the planner's own policy, not a rule of the assignment,
+so it is not checked here; statistics.txt reports the overtime instead.
 
 Limitation: arrival times (and therefore deadline checks) are recomputed from
 the same *expected* cost model the planner uses, so the validator confirms
@@ -36,8 +43,9 @@ class AssignmentCheck:
     incident_id: str
     responder_id: str
     errors: List[str] = field(default_factory=list)
-    arrival_time: Optional[float] = None
-    meets_deadline: Optional[bool] = None
+    arrival_time: Optional[float] = None       # this member's arrival
+    team_arrival_time: Optional[float] = None  # the last member's arrival
+    meets_deadline: Optional[bool] = None      # judged on the team's arrival
 
     @property
     def ok(self) -> bool:
@@ -94,89 +102,113 @@ def validate_plan(
     # Per-responder running state, to check availability and overlaps in time.
     current_location: Dict[str, str] = {r.id: r.start_location for r in scenario.responders}
     free_time: Dict[str, float] = {r.id: r.free_at for r in scenario.responders}
-    seen_incidents: set = set()
 
-    # Process assignments in dispatch-time order, as they would actually occur.
-    for entry in sorted(plan, key=lambda e: (e.get("time", 0.0), e.get("incident_id", ""))):
-        rid = entry.get("responder_id")
-        iid = entry.get("incident_id")
-        path = entry.get("path", [])
-        start = float(entry.get("time", 0.0))
-        check = AssignmentCheck(incident_id=iid, responder_id=rid)
+    # One team per incident: group the plan lines by incident.
+    teams: Dict[str, List[dict]] = {}
+    for entry in plan:
+        teams.setdefault(entry.get("incident_id"), []).append(entry)
 
-        if rid not in responders:
-            check.errors.append(f"unknown responder '{rid}'")
-            report.checks.append(check)
-            continue
+    # Process the teams in dispatch-time order, as they would actually occur.
+    def first_departure(iid: str) -> float:
+        return min(float(e.get("time", 0.0)) for e in teams[iid])
+
+    for iid in sorted(teams, key=lambda i: (first_departure(i), str(i))):
+        entries = teams[iid]
+        checks = [
+            AssignmentCheck(incident_id=iid, responder_id=e.get("responder_id"))
+            for e in entries
+        ]
+        report.checks.extend(checks)
+
         if iid not in incidents:
-            check.errors.append(f"unknown incident '{iid}'")
-            report.checks.append(check)
+            for c in checks:
+                c.errors.append(f"unknown incident '{iid}'")
             continue
-
-        responder = responders[rid]
         incident = incidents[iid]
 
-        # Each incident at most once.
-        if iid in seen_incidents:
-            check.errors.append("incident assigned more than once")
-        seen_incidents.add(iid)
-
-        # Capability match.
-        if incident.required_capability not in responder.capabilities:
-            check.errors.append(
-                f"missing capability '{incident.required_capability}'"
+        # --- team-level checks (reported on every member's line) -------------
+        team_errors: List[str] = []
+        member_ids = [e.get("responder_id") for e in entries]
+        if len(set(member_ids)) != len(member_ids):
+            team_errors.append("a responder is listed more than once for this incident")
+        if len({float(e.get("time", 0.0)) for e in entries}) != 1:
+            team_errors.append(
+                "team members depart at different times: incident served more than once"
             )
+        skills = set()
+        for rid in member_ids:
+            if rid in responders:
+                skills |= responders[rid].capabilities
+        missing = incident.required_capabilities - skills
+        if missing:
+            team_errors.append(f"team lacks required skill(s) {sorted(missing)}")
+        for c in checks:
+            c.errors.extend(team_errors)
 
-        # Timing: not before the incident is known, not before the responder is free.
-        if start < incident.timestamp - 1e-9:
-            check.errors.append(
-                f"starts at {start} before incident timestamp {incident.timestamp}"
-            )
-        if start < free_time[rid] - 1e-9:
-            check.errors.append(
-                f"starts at {start} before responder free at {free_time[rid]}"
-            )
+        # --- member-level checks ---------------------------------------------
+        for entry, check in zip(entries, checks):
+            rid = entry.get("responder_id")
+            path = entry.get("path", [])
+            start = float(entry.get("time", 0.0))
+            if rid not in responders:
+                check.errors.append(f"unknown responder '{rid}'")
+                continue
+            responder = responders[rid]
 
-        # Path endpoints.
-        if not path:
-            check.errors.append("empty path")
-        else:
-            if path[0] != current_location[rid]:
+            # Free vs on duty: both are needed at departure.
+            if not responder.on_duty(start):
+                check.errors.append(f"off duty at departure ({start})")
+            if start < incident.timestamp - 1e-9:
                 check.errors.append(
-                    f"path starts at {path[0]}, responder is at {current_location[rid]}"
+                    f"starts at {start} before incident timestamp {incident.timestamp}"
                 )
+            if start < free_time[rid] - 1e-9:
+                check.errors.append(
+                    f"starts at {start} before responder free at {free_time[rid]}"
+                )
+
+            # Where is the responder? Back at its station if a shift started
+            # while it was free (every shift starts at the station).
+            location = current_location[rid]
+            if any(free_time[rid] <= s <= start for s, _ in responder.shifts):
+                location = responder.start_location
+
+            # Path endpoints.
+            if not path:
+                check.errors.append("empty path")
+                continue
+            if path[0] != location:
+                check.errors.append(f"path starts at {path[0]}, responder is at {location}")
             if path[-1] != incident.location:
                 check.errors.append(
                     f"path ends at {path[-1]}, incident is at {incident.location}"
                 )
 
-        # Every step is a real, non-blocked road; accumulate travel time.
-        travel = 0.0
-        routable = True
-        for u, v in zip(path, path[1:]):
-            key = (u, v)
-            if key not in scenario.graph.roads:
-                check.errors.append(f"road {u}->{v} does not exist")
-                routable = False
-                continue
-            if key in graph.blocked:
-                check.errors.append(f"road {u}->{v} is believed blocked")
-            travel += graph.costs.get(key, 0.0)
+            # Every step is a real, non-blocked road; accumulate travel time.
+            travel = 0.0
+            for u, v in zip(path, path[1:]):
+                key = (u, v)
+                if key not in scenario.graph.roads:
+                    check.errors.append(f"road {u}->{v} does not exist")
+                    continue
+                if key in graph.blocked:
+                    check.errors.append(f"road {u}->{v} is believed blocked")
+                travel += graph.costs.get(key, 0.0)
+            check.arrival_time = start + travel
 
-        if routable and path and not check.errors:
-            arrival = start + travel
-            check.arrival_time = arrival
-            check.meets_deadline = arrival <= incident.deadline + 1e-9
-            # Advance this responder's state.
-            free_time[rid] = arrival + incident.time_required
-            current_location[rid] = incident.location
-        elif path and path[-1] == incident.location:
-            # Still report a deadline verdict when we could compute travel.
-            arrival = start + travel
-            check.arrival_time = arrival
-            check.meets_deadline = arrival <= incident.deadline + 1e-9
-
-        report.checks.append(check)
+        # --- the team arrives when its last member arrives ---------------------
+        arrivals = [c.arrival_time for c in checks]
+        if all(a is not None for a in arrivals):
+            team_arrival = max(arrivals)
+            for c in checks:
+                c.team_arrival_time = team_arrival
+                c.meets_deadline = team_arrival <= incident.deadline + 1e-9
+            if all(c.ok for c in checks):
+                # Every member is busy until the team's work is done, then
+                # stays at the incident.
+                for rid in member_ids:
+                    free_time[rid] = team_arrival + incident.time_required
+                    current_location[rid] = incident.location
 
     return report
 

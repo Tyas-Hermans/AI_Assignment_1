@@ -6,51 +6,89 @@ no-look-ahead rule.
 
 Two layers:
 
-1. *Event-driven simulation* (`run_simulation`). Incidents become known only at
-   their timestamp and responders free up only at ``arrival + time_required``.
-   We process decision moments in increasing time; at each one we know only what
-   has happened so far — never the future.
+1. *Event-driven simulation* (`run_simulation`). Incidents become known only
+   when the release source returns them (``release_until(t)``, asked every
+   second of the day), and responders free up only at the end of their job. We
+   process decision moments in increasing time; at each one we know only what
+   has happened so far — never the future. A decision is made only when
+   something changed: an incident was released, a responder became free, or a
+   shift started.
 
 2. *CSP at each decision moment* (`solve_event_csp`). Variables are the
-   currently-open incidents; each variable's domain is the set of free responders
-   that have the required capability and a route to the incident (plus the
-   option of leaving it unassigned). The deadline is a *soft* constraint: a
-   responder that would arrive late is still a valid value, it is just ranked
-   below on-time responders. The only hard constraint between variables is that
-   a responder serves at most one incident. We solve with backtracking, using
-   MRV for variable ordering, value ordering (on-time first, then shortest
-   route), and forward checking to prune a responder from other domains once it
-   is used. Among complete assignments we keep the best by, in order:
-   served priority, priority served *on time*, total lateness (lower is
-   better), total response time (lower is better).
+   currently-open incidents. Each variable's domain is the set of *teams*: minimal
+   sets of free responders that together have all required skills and can all
+   reach the incident (plus the option of leaving it unassigned). A single-skill
+   incident, or a responder with every needed skill, gives a team of one.
+   The deadline is a *soft* constraint: a team that would arrive late is still a
+   valid value, it is just ranked below on-time teams. The only hard constraint
+   between variables is that a responder serves at most one incident. We solve
+   with backtracking, using MRV for variable ordering, value ordering (on-time
+   first, then the fastest team, then the shortest total travel), and forward
+   checking to prune every member of a chosen team from the other domains.
+   Among complete assignments we keep the best by, in order: served priority,
+   priority served *on time*, total lateness, total response time, total
+   travel time (the last three: lower is better).
 
-Policy for incidents no free, capable responder can reach in time: **wait if
-on time is still possible, otherwise serve late.**
+Multi-skill incidents (Assignment 2):
 
-- *Wait:* if a responder that is busy right now could still arrive on time
-  after it becomes free (its free time + route time ≤ deadline), the incident
-  only accepts on-time responders at this moment. It stays open and is
-  reconsidered at the next decision moment (e.g. when that responder frees).
-  This keeps free responders available for incidents they can reach on time,
-  instead of tying them up on a late job.
-- *Serve late:* if no responder — free or busy — can still make the deadline,
-  the best free one is dispatched immediately; waiting would only make the
+- The whole team is dispatched at the same decision moment; nobody is sent
+  until a full team is free.
+- An incident counts as reached when its *last* team member arrives (all skills
+  on scene). Lateness and "deadline met" use that moment, the work
+  (``time_required``) starts then, and every member stays busy until it ends.
+
+Shifts (Assignment 2): being *free* (not busy with a job, tracked here in
+``free_at``) and being *on duty* (inside a shift from the public roster) are
+checked separately. Only responders that are free **and** on duty can be
+dispatched.
+
+- A responder must be on duty at departure. Overtime is allowed to finish a
+  job, but only up to ``MAX_OVERTIME`` seconds after the shift ends: a job that
+  is expected to be done later is not started (for a team: for every member).
+- Every shift starts at the responder's station (``start_location``); the drive
+  back during the (2-hour) off-duty gap is not modelled.
+- Every shift start is a decision moment, because responders come on duty then.
+
+Policy for incidents no free, capable team can reach in time: **wait if on
+time is still possible, otherwise serve late.**
+
+- *Wait:* if a team that includes a responder that is busy or off duty right
+  now could still be complete on time (it departs together once its last member is free;
+  that time + the slowest member's route ≤ deadline; an off-duty member can
+  depart at its next shift start, from its station), the incident only accepts
+  on-time teams at this moment. It stays open and is reconsidered at the next
+  decision moment (e.g. when that responder frees). This keeps free responders
+  available for incidents they can reach on time, instead of tying them up on a
+  late job. For a single-skill incident the team is one busy responder, which
+  is exactly the Assignment 1 rule.
+- *Serve late:* if no team — free or busy — can still make the deadline,
+  the best free team is dispatched immediately; waiting would only make the
   arrival later.
 
 This uses only what is known at time ``now`` (current busy times and
-locations), so the no-look-ahead rule still holds. An incident ends unhandled
-only if no capable responder can ever reach it (no matching capability, or
-every route is blocked).
+locations), so the no-look-ahead rule still holds. An incident is never left
+open while a team that could serve it stays idle (serving more priority weight
+is the CSP's first criterion, and the search is exhaustive).
+
+Known limitation, starvation: an incident can still end unhandled even though
+capable teams exist. With strict priority, higher-priority incidents can take
+every team that could serve a Low incident at every decision moment, until all
+shifts end. Also, incidents released shortly before the last shifts end may
+find nobody left. (Without shifts, as in the Assignment 1 scenarios, an
+incident ends unhandled only if no capable responder can ever reach it.)
 """
 
 from __future__ import annotations
 
 import heapq
+import math
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Dict, List, Optional, Tuple
 
 from .data_loader import Incident, Responder, Scenario
 from .graph import PlanningGraph
+from .release import DAY_LENGTH, CsvReplay
 from .search import a_star
 
 # Priority weights used when scoring a set of served incidents. A more urgent
@@ -64,42 +102,62 @@ PRIORITY_WEIGHT: Dict[str, float] = {
     "Low": 1.0,
 }
 
+# Overtime limit in seconds. A responder may finish a job after its shift ends,
+# but a job is only started if it is expected to be done at most MAX_OVERTIME
+# after the end of the shift. 1362 s (22.7 min) is the median job length
+# (departure -> work done) over the 96 training days (seed 42), measured with
+# the planner before shifts were enforced.
+MAX_OVERTIME = 1362.0
+
 
 @dataclass
 class Assignment:
-    """A single responder→incident assignment with its route and timing."""
+    """One responder→incident assignment with its route and timing.
+
+    A multi-skill incident served by a team gives one Assignment per member,
+    all with the same ``start_time`` and ``team_arrival_time``.
+    """
 
     responder_id: str
     incident_id: str
     path: List[str]
-    start_time: float      # departure time = the decision moment ("time" in plan.json)
-    travel_time: float     # expected travel time along the route
-    arrival_time: float    # start_time + travel_time
-    deadline: float        # the incident's absolute deadline (for stats/validation)
+    start_time: float         # departure time = the decision moment ("time" in plan.json)
+    travel_time: float        # this member's expected travel time along its route
+    arrival_time: float       # when this member arrives: start_time + travel_time
+    team_arrival_time: float  # when the last member arrives: all skills on scene
+    deadline: float           # the incident's absolute deadline (for stats/validation)
 
     @property
     def meets_deadline(self) -> bool:
-        return self.arrival_time <= self.deadline + 1e-9
+        """The deadline counts for the whole team: all skills must be on scene."""
+        return self.team_arrival_time <= self.deadline + 1e-9
 
 
 @dataclass
 class AllocationResult:
     assignments: List[Assignment]
     unhandled_incident_ids: List[str]
+    released_incidents: List[Incident]  # every incident released, in release order
 
 
-# A route candidate for one (responder, incident) pair at a decision moment.
+# One way to serve an incident at a decision moment: a team with one route per
+# member. The three tuples are in the same member order.
 @dataclass
 class _Candidate:
-    responder_id: str
-    path: List[str]
-    travel_time: float
-    arrival_time: float
+    responder_ids: Tuple[str, ...]
+    paths: Tuple[List[str], ...]
+    travel_times: Tuple[float, ...]
+    arrival_time: float    # when the LAST member arrives = now + max(travel_times)
     lateness: float        # max(0, arrival_time - deadline); 0 means on time
 
     @property
     def on_time(self) -> bool:
         return self.lateness <= 1e-9
+
+    @property
+    def total_travel(self) -> float:
+        """Driving time summed over all members (responder-seconds on the road)."""
+        return sum(self.travel_times)
 
 
 class _RouteCache:
@@ -124,31 +182,95 @@ def _candidates_for_incident(
     routes: _RouteCache,
     on_time_only: bool = False,
 ) -> List[_Candidate]:
-    """Feasible responders for one incident at time ``now``.
+    """Feasible teams for one incident at time ``now``.
 
-    A responder is feasible if it has the required capability and a route exists
-    to the incident. Arriving after the deadline does *not* exclude it (soft
-    constraint); its lateness is recorded instead — unless ``on_time_only`` is
-    set, which is used when the incident should wait for a busy responder that
-    can still be on time. Ordered on-time first, then by shortest route.
+    ``free_responder_ids`` must be free *and* on duty at ``now``. A team is
+    feasible if it is a *minimal* set of them that together have every required
+    skill, every member has a route to the incident, and the job is expected to
+    be done within every member's overtime limit.
+    Arriving after the deadline does *not* exclude it (soft constraint); its
+    lateness is recorded instead, unless ``on_time_only`` is set, which is used
+    when the incident should wait for a busy responder that can still be on
+    time. Ordered on-time first, then fastest team, then shortest total travel.
     """
-    out: List[_Candidate] = []
+    needed = incident.required_capabilities
+
+    # Responders that bring at least one needed skill and can reach the incident.
+    # Kept in the order of free_responder_ids, so ties are broken as before.
+    useful: Dict[str, Tuple[List[str], float]] = {}
     for rid in free_responder_ids:
-        responder = responders_by_id[rid]
-        if incident.required_capability not in responder.capabilities:
-            continue
-        route = routes.route(locations[rid], incident.location)
-        if route is None:
-            continue
-        path, travel = route
-        arrival = now + travel
-        lateness = max(0.0, arrival - incident.deadline)
-        if on_time_only and lateness > 1e-9:
-            continue  # this incident waits for an on-time responder instead
-        out.append(_Candidate(rid, path, travel, arrival, lateness))
-    # On-time candidates first, then shortest response.
-    out.sort(key=lambda c: (not c.on_time, c.travel_time))
+        if responders_by_id[rid].capabilities & needed:
+            route = routes.route(locations[rid], incident.location)
+            if route is not None:
+                useful[rid] = route
+
+    out: List[_Candidate] = []
+    # A minimal team never has more members than there are needed skills: every
+    # member must bring at least one skill that no other member has.
+    for size in range(1, len(needed) + 1):
+        for team in combinations(useful, size):
+            if not _is_minimal_team(team, needed, responders_by_id):
+                continue
+            paths = tuple(useful[rid][0] for rid in team)
+            travels = tuple(useful[rid][1] for rid in team)
+            arrival = now + max(travels)  # all depart now; the last one decides
+            finish = arrival + incident.time_required
+            if not all(
+                _within_overtime(responders_by_id[rid], now, finish) for rid in team
+            ):
+                continue  # would be done too long after a member's shift ends
+            lateness = max(0.0, arrival - incident.deadline)
+            if on_time_only and lateness > 1e-9:
+                continue  # this incident waits for an on-time responder instead
+            out.append(_Candidate(team, paths, travels, arrival, lateness))
+    # On-time teams first, then the fastest team, then the least total driving.
+    out.sort(key=lambda c: (not c.on_time, c.arrival_time, c.total_travel))
     return out
+
+
+def _within_overtime(responder: Responder, depart: float, finish: float) -> bool:
+    """True if a job departing at ``depart`` and done at ``finish`` is allowed.
+
+    The responder must be on duty at departure, and the job must be done at
+    most MAX_OVERTIME seconds after the end of that shift.
+    """
+    end = responder.shift_end(depart)
+    return end is not None and finish <= end + MAX_OVERTIME + 1e-9
+
+
+def _next_departure(
+    responder: Responder, t_free: float, location: str, now: float
+) -> Optional[Tuple[float, str]]:
+    """Earliest (time, place) from which the responder can depart, seen at ``now``.
+
+    Free and on duty: now, from where it is. Busy: when its job ends, if it is
+    still on duty then. Otherwise: at its next shift start, from its station
+    (every shift starts at the station). None if no later shift exists.
+    """
+    t = max(t_free, now)
+    if responder.on_duty(t):
+        return t, location
+    start = responder.next_shift_start(t)
+    if start is None:
+        return None
+    return start, responder.start_location
+
+
+def _is_minimal_team(
+    team: Tuple[str, ...], needed: frozenset, responders_by_id: Dict[str, Responder]
+) -> bool:
+    """True if the team has every needed skill and no member can be left out."""
+
+    def covers(members) -> bool:
+        skills = set()
+        for rid in members:
+            skills |= responders_by_id[rid].capabilities
+        return needed <= skills
+
+    if not covers(team):
+        return False
+    # Minimal: leaving out any single member must lose a needed skill.
+    return all(not covers([m for m in team if m != left_out]) for left_out in team)
 
 
 def solve_event_csp(
@@ -180,13 +302,14 @@ def solve_event_csp(
     incident_by_id = {inc.id: inc for inc in open_incidents}
 
     best_choice: Dict[str, _Candidate] = {}
-    best_score: Tuple[float, float, float, float] = (-1.0, 0.0, 0.0, 0.0)
+    best_score: Tuple[float, ...] = (-1.0, 0.0, 0.0, 0.0, 0.0)
 
-    def score(choice: Dict[str, _Candidate]) -> Tuple[float, float, float, float]:
+    def score(choice: Dict[str, _Candidate]) -> Tuple[float, ...]:
         # Compared lexicographically (tuples compare element by element):
         # 1. serve as much (priority-weighted) as possible, late or not;
         # 2. of that, have as much priority as possible arrive on time;
-        # 3. then minimise total lateness, 4. then total travel.
+        # 3. then minimise total lateness, 4. then total response time (until
+        # the whole team is there), 5. then total travel of all members.
         # Quantities to minimise are negated so that "bigger is better".
         served = sum(PRIORITY_WEIGHT[incident_by_id[iid].priority] for iid in choice)
         on_time = sum(
@@ -195,8 +318,9 @@ def solve_event_csp(
             if c.on_time
         )
         total_lateness = sum(c.lateness for c in choice.values())
-        total_travel = sum(c.travel_time for c in choice.values())
-        return (served, on_time, -total_lateness, -total_travel)
+        total_response = sum(c.arrival_time - now for c in choice.values())
+        total_travel = sum(c.total_travel for c in choice.values())
+        return (served, on_time, -total_lateness, -total_response, -total_travel)
 
     def backtrack(
         remaining: List[str], used: set, choice: Dict[str, _Candidate]
@@ -210,19 +334,21 @@ def solve_event_csp(
             return
 
         # MRV: branch on the incident with the fewest still-available candidates.
+        # Forward checking: a team is only available if none of its members is
+        # already used by another incident in this partial assignment.
         def available(iid: str) -> List[_Candidate]:
-            return [c for c in domains[iid] if c.responder_id not in used]
+            return [c for c in domains[iid] if used.isdisjoint(c.responder_ids)]
 
         iid = min(remaining, key=lambda i: len(available(i)))
         rest = [i for i in remaining if i != iid]
 
-        # Value ordering: try assigning feasible responders (on time, then shortest)
-        # via forward checking, then the option of leaving this incident unassigned.
+        # Value ordering: try feasible teams (on time, then fastest) via forward
+        # checking, then the option of leaving this incident unassigned.
         for cand in available(iid):
             choice[iid] = cand
-            used.add(cand.responder_id)
+            used.update(cand.responder_ids)
             backtrack(rest, used, choice)
-            used.discard(cand.responder_id)
+            used.difference_update(cand.responder_ids)
             del choice[iid]
 
         # Leave this incident unassigned this round.
@@ -232,7 +358,7 @@ def solve_event_csp(
     return best_choice
 
 
-def busy_responder_can_be_on_time(
+def busy_team_can_be_on_time(
     incident: Incident,
     free_at: Dict[str, float],
     locations: Dict[str, str],
@@ -240,39 +366,87 @@ def busy_responder_can_be_on_time(
     now: float,
     routes: _RouteCache,
 ) -> bool:
-    """True if a currently busy, capable responder could still arrive on time.
+    """True if a team with a busy or off-duty member could still be on time.
 
-    For each responder that is busy at ``now`` we know when it becomes free and
-    where it will be (the location of its current job). If leaving from there at
-    that time still reaches the incident by its deadline, the incident is worth
-    waiting for. Uses only information known at ``now`` (no look-ahead).
+    For each responder we know, from ``_next_departure``, when and where it can
+    depart next: when its current job ends, or at its next shift start (the
+    roster is public). A team departs together once its last member can, so it
+    is complete at that moment + the slowest member's route time. If that is
+    still by the deadline (and within every member's overtime limit), the
+    incident is worth waiting for. Teams that can all depart now are skipped:
+    the CSP itself already considers them. Uses only information known at
+    ``now`` (no look-ahead).
     """
+    needed = incident.required_capabilities
+
+    # Responders that bring a needed skill and can reach the incident:
+    # rid -> (time it can depart, travel time to the incident).
+    useful: Dict[str, Tuple[float, float]] = {}
     for rid, t_free in free_at.items():
-        if t_free <= now:
-            continue  # free responders are handled by the CSP itself
-        if incident.required_capability not in responders_by_id[rid].capabilities:
+        responder = responders_by_id[rid]
+        if not responder.capabilities & needed:
             continue
-        route = routes.route(locations[rid], incident.location)
-        if route is not None and t_free + route[1] <= incident.deadline + 1e-9:
-            return True
+        departure = _next_departure(responder, t_free, locations[rid], now)
+        if departure is None:
+            continue  # no shift left today
+        t_depart, place = departure
+        route = routes.route(place, incident.location)
+        if route is not None:
+            useful[rid] = (t_depart, route[1])
+
+    for size in range(1, len(needed) + 1):
+        for team in combinations(useful, size):
+            if all(useful[rid][0] <= now for rid in team):
+                continue  # all can depart now: handled by the CSP itself
+            if not _is_minimal_team(team, needed, responders_by_id):
+                continue
+            depart = max(useful[rid][0] for rid in team)  # last member ready
+            # Every member must still be in the shift in which it is first
+            # ready, so the whole team is on duty together at departure.
+            if any(
+                responders_by_id[rid].shift_end(useful[rid][0])
+                != responders_by_id[rid].shift_end(depart)
+                for rid in team
+            ):
+                continue
+            arrival = depart + max(useful[rid][1] for rid in team)
+            finish = arrival + incident.time_required
+            if not all(
+                _within_overtime(responders_by_id[rid], depart, finish) for rid in team
+            ):
+                continue
+            if arrival <= incident.deadline + 1e-9:
+                return True
     return False
 
 
-def run_simulation(scenario: Scenario, graph: PlanningGraph) -> AllocationResult:
-    """Event-driven allocation over the whole incident stream."""
+def run_simulation(
+    scenario: Scenario, graph: PlanningGraph, source=None, day_length: float = DAY_LENGTH
+) -> AllocationResult:
+    """Event-driven allocation over the whole incident stream.
+
+    Incidents only enter through ``source.release_until(t)`` (a ``CsvReplay``
+    or ``GeneratorSource``). Without a source, the scenario's incidents.csv is
+    replayed; ``scenario.incidents`` is then only used to build that replay,
+    never read by the loop. The source is asked every whole second up to
+    ``day_length``; after that the simulation only finishes the jobs it has.
+    """
     responders_by_id = {r.id: r for r in scenario.responders}
-    incidents = scenario.incidents
+    if source is None:
+        source = CsvReplay(scenario.incidents)
     routes = _RouteCache(graph)
 
     # Mutable responder state: when each is next free, and where it currently is.
     free_at: Dict[str, float] = {r.id: r.free_at for r in scenario.responders}
     locations: Dict[str, str] = {r.id: r.start_location for r in scenario.responders}
 
+    released: Dict[str, Incident] = {}  # every incident released so far, by id
     assigned_incident_ids: set = set()
     assignments: List[Assignment] = []
 
-    # Decision moments: incident arrivals and responder free-up times. New
-    # free-up times are pushed as assignments are made.
+    # Internal events: responder free-up times and shift starts. New free-up
+    # times are pushed as assignments are made. Incident arrivals are NOT
+    # known in advance: they are found by asking the source every second.
     event_heap: List[float] = []
     seen_times: set = set()
 
@@ -281,33 +455,68 @@ def run_simulation(scenario: Scenario, graph: PlanningGraph) -> AllocationResult
             seen_times.add(t)
             heapq.heappush(event_heap, t)
 
-    for inc in incidents:
-        push_time(inc.timestamp)
     for r in scenario.responders:
         push_time(r.free_at)
 
-    while event_heap:
-        now = heapq.heappop(event_heap)
+    # Every shift start is a decision moment: responders come on duty then.
+    shift_starts: Dict[float, List[str]] = {}
+    for r in scenario.responders:
+        for start, _ in r.shifts:
+            shift_starts.setdefault(start, []).append(r.id)
+            push_time(start)
+
+    next_poll = 0.0  # next whole second at which to ask the source
+    while True:
+        # The next moment: the next internal event or the next poll second.
+        next_event = event_heap[0] if event_heap else math.inf
+        poll_time = next_poll if next_poll <= day_length else math.inf
+        now = min(next_event, poll_time)
+        if now == math.inf:
+            break  # the day is over and no job is still running
+
+        internal_event = False
+        while event_heap and event_heap[0] <= now:
+            heapq.heappop(event_heap)
+            internal_event = True
+        seen_times.add(now)  # a later push of this same time adds no new moment
+        if now == poll_time:
+            next_poll += 1.0
+
+        new_incidents = source.release_until(now)
+        for inc in new_incidents:
+            released[inc.id] = inc
+        if not new_incidents and not internal_event:
+            continue  # nothing changed since the last decision
+
+        # Every shift starts at the responder's station. (A responder still
+        # busy at its shift start, which cannot happen with 2-hour breaks and
+        # the overtime limit, keeps its location until it is free.)
+        for rid in shift_starts.get(now, []):
+            if free_at[rid] <= now:
+                locations[rid] = responders_by_id[rid].start_location
 
         open_incidents = [
-            inc
-            for inc in incidents
-            if inc.timestamp <= now and inc.id not in assigned_incident_ids
+            inc for inc in released.values() if inc.id not in assigned_incident_ids
         ]
         if not open_incidents:
             continue
 
-        free_responder_ids = [rid for rid, t in free_at.items() if t <= now]
+        # Free (no job) and on duty (in a shift) are checked separately.
+        free_responder_ids = [
+            rid
+            for rid, t in free_at.items()
+            if t <= now and responders_by_id[rid].on_duty(now)
+        ]
         if not free_responder_ids:
             continue
 
-        # Incidents that should wait: a busy responder can still be on time.
-        # Waiting is safe because that responder's free-up time is already a
-        # decision moment, so the incident will be reconsidered then.
+        # Incidents that should wait: a team with a busy member can still be
+        # on time. Waiting is safe because every busy responder's free-up time
+        # is already a decision moment, so the incident will be reconsidered then.
         waiting_ids = frozenset(
             inc.id
             for inc in open_incidents
-            if busy_responder_can_be_on_time(
+            if busy_team_can_be_on_time(
                 inc, free_at, locations, responders_by_id, now, routes
             )
         )
@@ -318,24 +527,31 @@ def run_simulation(scenario: Scenario, graph: PlanningGraph) -> AllocationResult
         )
 
         for iid, cand in choice.items():
-            incident = next(i for i in incidents if i.id == iid)
-            assignments.append(
-                Assignment(
-                    responder_id=cand.responder_id,
-                    incident_id=iid,
-                    path=cand.path,
-                    start_time=now,
-                    travel_time=cand.travel_time,
-                    arrival_time=cand.arrival_time,
-                    deadline=incident.deadline,
-                )
-            )
-            assigned_incident_ids.add(iid)
-            # The responder is occupied until it finishes, then stays on scene.
+            incident = released[iid]
+            # The work starts once the whole team is on scene; every member is
+            # occupied until it is done and then stays at the incident.
             finish = cand.arrival_time + incident.time_required
-            free_at[cand.responder_id] = finish
-            locations[cand.responder_id] = incident.location
-            push_time(finish)  # it may take another incident after finishing
+            for rid, path, travel in zip(cand.responder_ids, cand.paths, cand.travel_times):
+                assignments.append(
+                    Assignment(
+                        responder_id=rid,
+                        incident_id=iid,
+                        path=path,
+                        start_time=now,
+                        travel_time=travel,
+                        arrival_time=now + travel,
+                        team_arrival_time=cand.arrival_time,
+                        deadline=incident.deadline,
+                    )
+                )
+                free_at[rid] = finish
+                locations[rid] = incident.location
+            assigned_incident_ids.add(iid)
+            push_time(finish)  # the team may take other incidents after finishing
 
-    unhandled = [i.id for i in incidents if i.id not in assigned_incident_ids]
-    return AllocationResult(assignments=assignments, unhandled_incident_ids=unhandled)
+    unhandled = [iid for iid in released if iid not in assigned_incident_ids]
+    return AllocationResult(
+        assignments=assignments,
+        unhandled_incident_ids=unhandled,
+        released_incidents=list(released.values()),
+    )

@@ -12,14 +12,23 @@ times/durations in seconds.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import json
 import math
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 # A directed road is identified by the (from, to) pair of node ids.
 RoadKey = Tuple[str, str]
+
+# One on-duty interval [start, end) in seconds: the start is included, the end is
+# not (as defined in the Assignment 2 README).
+Shift = Tuple[float, float]
+
+# Used when a scenario has no shifts.csv (the Assignment 1 scenarios): every
+# responder is then on duty for the whole simulation.
+ALWAYS_ON_DUTY: Tuple[Shift, ...] = ((0.0, math.inf),)
 
 # The three road statuses and three traffic levels, in a fixed canonical order.
 # Fixing the order once here keeps every probability vector consistent across
@@ -79,9 +88,16 @@ class Road:
 class Responder:
     """An emergency responder.
 
-    ``free_at`` is the earliest simulation time the responder can depart: 0 if
-    Available, otherwise ``time_until_available``. Capabilities are stored as a
-    set for fast capability-match checks in the CSP.
+    Two separate questions decide whether a responder can be dispatched:
+
+    * *Free*: is it not busy with a job? ``free_at`` is the earliest time it can
+      depart at the start of the simulation (0 if Available, otherwise
+      ``time_until_available``). During the simulation, being free is state that
+      the allocation keeps track of.
+    * *On duty*: is ``t`` inside one of its ``shifts``? This comes from the
+      public roster (shifts.csv) and never changes during a simulation.
+
+    Capabilities are stored as a set for fast capability-match checks in the CSP.
     """
 
     id: str
@@ -90,6 +106,25 @@ class Responder:
     capabilities: frozenset
     availability: str  # "Available" or "Busy"
     free_at: float
+    shifts: Tuple[Shift, ...] = ALWAYS_ON_DUTY  # sorted, non-overlapping
+
+    def on_duty(self, t: float) -> bool:
+        """True if t is in a shift. A shift includes its start and excludes its end."""
+        return any(start <= t < end for start, end in self.shifts)
+
+    def shift_end(self, t: float) -> Optional[float]:
+        """End of the shift running at time t, or None if off duty at t."""
+        for start, end in self.shifts:
+            if start <= t < end:
+                return end
+        return None
+
+    def next_shift_start(self, t: float) -> Optional[float]:
+        """Start of the first shift that begins after t, or None."""
+        for start, _ in self.shifts:
+            if start > t:
+                return start
+        return None
 
 
 @dataclass(frozen=True)
@@ -99,19 +134,29 @@ class Incident:
     ``deadline`` is an absolute simulation time (the latest arrival time), not a
     duration. ``time_required`` is how long the responder is occupied at the
     scene after arriving.
+
+    ``required_capability`` is the raw CSV text and can hold several skills
+    separated by semicolons (``"Medical emergency;CPR"``). The incident can only
+    be resolved when *all* of them are on scene; use ``required_capabilities``
+    for that set.
     """
 
     id: str
     location: str
     priority: str
     deadline: float
-    required_capability: str
+    required_capability: str  # raw text, e.g. "Medical emergency;CPR"
     timestamp: float
     time_required: float
 
     @property
     def priority_rank(self) -> int:
         return PRIORITY_RANK[self.priority]
+
+    @property
+    def required_capabilities(self) -> frozenset:
+        """The set of skills that must all be on scene."""
+        return _split_skills(self.required_capability)
 
 
 @dataclass(frozen=True)
@@ -225,6 +270,11 @@ class Scenario:
 # Parsing helpers
 # --------------------------------------------------------------------------- #
 
+def _split_skills(text: str) -> frozenset:
+    """'Medical emergency;CPR' -> frozenset({'Medical emergency', 'CPR'})."""
+    return frozenset(s.strip() for s in text.split(";") if s.strip())
+
+
 def _load_json(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as fh:
         return json.load(fh)
@@ -265,9 +315,7 @@ def _load_responders(path: str) -> List[Responder]:
             time_until = float(row["time_until_available"])
             # Available responders can leave at t=0; busy ones at time_until.
             free_at = time_until if availability == "Busy" else 0.0
-            caps = frozenset(
-                c.strip() for c in row["capabilities"].split(";") if c.strip()
-            )
+            caps = _split_skills(row["capabilities"])
             responders.append(
                 Responder(
                     id=row["responder_id"].strip(),
@@ -281,22 +329,65 @@ def _load_responders(path: str) -> List[Responder]:
     return responders
 
 
+def incident_from_row(row: dict) -> Incident:
+    """Build an Incident from one incidents.csv row or one generator row.
+
+    CSV rows hold text; the generator's rows hold ints for the numbers. str()
+    and float() handle both, so both sources are parsed in exactly one way.
+    """
+    return Incident(
+        id=str(row["incident_id"]).strip(),
+        location=str(row["location"]).strip(),
+        priority=str(row["priority"]).strip(),
+        deadline=float(row["deadline"]),
+        required_capability=str(row["required_capability"]).strip(),
+        timestamp=float(row["timestamp"]),
+        time_required=float(row["time_required"]),
+    )
+
+
 def _load_incidents(path: str) -> List[Incident]:
-    incidents: List[Incident] = []
+    with open(path, newline="", encoding="utf-8") as fh:
+        return [incident_from_row(row) for row in csv.DictReader(fh)]
+
+
+def _load_shifts(path: str) -> Dict[str, Tuple[Shift, ...]]:
+    """Read shifts.csv into: responder id -> its sorted shifts [start, end).
+
+    Bad roster data raises a ValueError instead of being silently repaired, so a
+    data mistake cannot quietly remove a responder from service.
+    """
+    by_id: Dict[str, List[Shift]] = {}
     with open(path, newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh):
-            incidents.append(
-                Incident(
-                    id=row["incident_id"].strip(),
-                    location=row["location"].strip(),
-                    priority=row["priority"].strip(),
-                    deadline=float(row["deadline"]),
-                    required_capability=row["required_capability"].strip(),
-                    timestamp=float(row["timestamp"]),
-                    time_required=float(row["time_required"]),
-                )
-            )
-    return incidents
+            rid = row["responder_id"].strip()
+            start, end = float(row["shift_start"]), float(row["shift_end"])
+            if not start < end:
+                raise ValueError(f"shifts.csv: shift of {rid} has start >= end ({start}, {end})")
+            by_id.setdefault(rid, []).append((start, end))
+    for rid, shifts in by_id.items():
+        shifts.sort()
+        # After sorting, two shifts overlap exactly when one starts before the
+        # previous one has ended.
+        for (_, prev_end), (next_start, _) in zip(shifts, shifts[1:]):
+            if next_start < prev_end:
+                raise ValueError(f"shifts.csv: overlapping shifts for {rid}")
+    return {rid: tuple(shifts) for rid, shifts in by_id.items()}
+
+
+def _attach_shifts(
+    responders: List[Responder], shifts_by_id: Dict[str, Tuple[Shift, ...]]
+) -> List[Responder]:
+    """Give every responder its shifts. Roster and responder list must match."""
+    known = {r.id for r in responders}
+    unknown = sorted(set(shifts_by_id) - known)
+    if unknown:
+        raise ValueError(f"shifts.csv: unknown responder(s) {unknown}")
+    missing = sorted(known - set(shifts_by_id))
+    if missing:
+        raise ValueError(f"shifts.csv: no shifts for responder(s) {missing}")
+    # Responder is frozen (immutable), so make a copy with the shifts filled in.
+    return [dataclasses.replace(r, shifts=shifts_by_id[r.id]) for r in responders]
 
 
 def _load_road_reports(path: str) -> List[RoadReport]:
@@ -352,7 +443,7 @@ def _load_traffic_probabilities(path: str) -> TrafficProbabilities:
     )
 
 
-def load_scenario(folder: str) -> Scenario:
+def load_scenario(folder: str, load_incidents: bool = True) -> Scenario:
     """Load every file in a scenario folder into a :class:`Scenario`.
 
     Parameters
@@ -361,7 +452,11 @@ def load_scenario(folder: str) -> Scenario:
         Path to a scenario directory containing ``city_graph.json``,
         ``responders.csv``, ``incidents.csv``, ``road_reports.csv``,
         ``observed_traffic.csv``, ``road_probabilities.json`` and
-        ``traffic_probabilities.json``.
+        ``traffic_probabilities.json``. ``shifts.csv`` is optional: without it
+        (Assignment 1 scenarios) every responder is always on duty.
+    load_incidents:
+        False loads only the city (e.g. ``generator/city``, which has no
+        incidents.csv); the incidents then come from a release source.
     """
     folder = os.path.abspath(folder)
     name = os.path.basename(folder.rstrip(os.sep))
@@ -369,11 +464,15 @@ def load_scenario(folder: str) -> Scenario:
     def p(filename: str) -> str:
         return os.path.join(folder, filename)
 
+    responders = _load_responders(p("responders.csv"))
+    if os.path.exists(p("shifts.csv")):
+        responders = _attach_shifts(responders, _load_shifts(p("shifts.csv")))
+
     return Scenario(
         name=name,
         graph=_load_graph(p("city_graph.json")),
-        responders=_load_responders(p("responders.csv")),
-        incidents=_load_incidents(p("incidents.csv")),
+        responders=responders,
+        incidents=_load_incidents(p("incidents.csv")) if load_incidents else [],
         road_reports=_load_road_reports(p("road_reports.csv")),
         traffic_observations=_load_traffic_observations(p("observed_traffic.csv")),
         road_probabilities=_load_road_probabilities(p("road_probabilities.json")),

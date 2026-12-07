@@ -25,28 +25,38 @@ def test_assignments_respect_all_constraints(any_scenario):
     responders = {r.id: r for r in any_scenario.responders}
     incidents = {i.id: i for i in any_scenario.incidents}
 
-    seen_incidents = set()
-    busy_intervals = {}
+    # Group the assignments per incident: one team per incident.
+    teams = {}
     for a in result.assignments:
-        incident = incidents[a.incident_id]
-        responder = responders[a.responder_id]
+        teams.setdefault(a.incident_id, []).append(a)
 
-        # Capability match.
-        assert incident.required_capability in responder.capabilities
-        # Cannot start before the incident is known or before the responder is free.
-        assert a.start_time >= incident.timestamp - 1e-9
-        assert a.start_time >= responder.free_at - 1e-9
-        # Path starts at the responder's location at dispatch and ends at incident.
-        assert a.path[-1] == incident.location
-        # Each incident assigned at most once.
-        assert a.incident_id not in seen_incidents
-        seen_incidents.add(a.incident_id)
-
-        # No overlapping jobs per responder.
-        interval = (a.start_time, a.arrival_time + incident.time_required)
-        for prev in busy_intervals.get(a.responder_id, []):
-            assert interval[0] >= prev[1] - 1e-9 or interval[1] <= prev[0] + 1e-9
-        busy_intervals.setdefault(a.responder_id, []).append(interval)
+    busy_intervals = {}
+    for iid, team in teams.items():
+        incident = incidents[iid]
+        members = [a.responder_id for a in team]
+        # Each incident is served once, by one team without duplicate members,
+        # dispatched together at one moment (decision 1A).
+        assert len(set(members)) == len(members)
+        assert len({a.start_time for a in team}) == 1
+        # Together the team has every required skill.
+        skills = set().union(*(responders[rid].capabilities for rid in members))
+        assert incident.required_capabilities <= skills
+        # The team arrives when its last member arrives (decision 2A).
+        assert all(
+            a.team_arrival_time == max(b.arrival_time for b in team) for a in team
+        )
+        for a in team:
+            # Cannot start before the incident is known or before the responder is free.
+            assert a.start_time >= incident.timestamp - 1e-9
+            assert a.start_time >= responders[a.responder_id].free_at - 1e-9
+            # Path ends at the incident.
+            assert a.path[-1] == incident.location
+            # No overlapping jobs per responder: busy until the team's work ends.
+            interval = (a.start_time, a.team_arrival_time + incident.time_required)
+            for prev in busy_intervals.get(a.responder_id, []):
+                assert interval[0] >= prev[1] - 1e-9 or interval[1] <= prev[0] + 1e-9
+            busy_intervals.setdefault(a.responder_id, []).append(interval)
+    seen_incidents = set(teams)
 
     # Handled + unhandled partition the incident set exactly.
     assert seen_incidents.isdisjoint(result.unhandled_incident_ids)
@@ -55,24 +65,30 @@ def test_assignments_respect_all_constraints(any_scenario):
 
 def test_reachable_incidents_are_never_skipped(any_scenario):
     """Serve-late policy: an incident some capable responder can reach is served,
-    even if every option is late. Only unreachable incidents may stay unhandled."""
+    even if every option is late. Only unreachable incidents may stay unhandled.
+
+    This holds for the Assignment 1 scenarios, where everyone is always on duty.
+    With shifts an incident can also starve until all shifts end; the general
+    rule is tested in test_generated_day.py
+    (test_no_incident_waits_while_a_team_for_it_is_idle)."""
     graph = make_graph(any_scenario)
     result = run_simulation(any_scenario, graph)
     routes = _RouteCache(graph)
     incidents = {i.id: i for i in any_scenario.incidents}
     for iid in result.unhandled_incident_ids:
         inc = incidents[iid]
-        # No capable responder may be able to reach it from its start location.
-        reachable = [
-            r.id
-            for r in any_scenario.responders
-            if inc.required_capability in r.capabilities
-            and routes.route(r.start_location, inc.location) is not None
-        ]
-        assert reachable == [], f"{iid} reachable by {reachable} but left unhandled"
-    # Every assignment records lateness consistently with its deadline.
+        # The responders that can reach it from their start location must not
+        # together have every required skill.
+        reachable_skills = set()
+        for r in any_scenario.responders:
+            if routes.route(r.start_location, inc.location) is not None:
+                reachable_skills |= r.capabilities
+        assert not inc.required_capabilities <= reachable_skills, (
+            f"{iid} can be covered by reachable responders but was left unhandled"
+        )
+    # The deadline is judged on the whole team's arrival (decision 2A).
     for a in result.assignments:
-        assert a.meets_deadline == (a.arrival_time <= a.deadline + 1e-9)
+        assert a.meets_deadline == (a.team_arrival_time <= a.deadline + 1e-9)
 
 
 # --------------------------------------------------------------------------- #
@@ -117,8 +133,8 @@ def test_backtracking_prefers_serving_critical_and_reshuffles():
     # strand the Critical B. MRV/backtracking must serve both, giving B its only
     # option (R1) and A the remaining R2.
     assert set(choice) == {"A", "B"}
-    assert choice["B"].responder_id == "R1"
-    assert choice["A"].responder_id == "R2"
+    assert choice["B"].responder_ids == ("R1",)
+    assert choice["A"].responder_ids == ("R2",)
 
 
 def test_missed_deadline_is_served_late_not_skipped():
@@ -132,7 +148,7 @@ def test_missed_deadline_is_served_late_not_skipped():
         [inc_b], ["R1"], {"R1": "P1"}, {"R1": r1}, now=0.0, routes=routes
     )
     assert set(choice) == {"B"}
-    assert choice["B"].responder_id == "R1"
+    assert choice["B"].responder_ids == ("R1",)
     assert not choice["B"].on_time
     assert choice["B"].lateness == pytest.approx(1.0)
 
@@ -148,7 +164,7 @@ def test_on_time_responder_preferred_over_late_one():
         [inc_a], ["R1", "R2"], {"R1": "P1", "R2": "P2"},
         {"R1": r1, "R2": r2}, now=0.0, routes=routes,
     )
-    assert choice["A"].responder_id == "R1"
+    assert choice["A"].responder_ids == ("R1",)
     assert choice["A"].on_time
 
 
@@ -168,7 +184,7 @@ def test_capability_mismatch_leaves_incident_unassigned():
 # --------------------------------------------------------------------------- #
 
 def test_incident_waits_for_busy_responder_that_can_be_on_time():
-    from ers.allocation import busy_responder_can_be_on_time
+    from ers.allocation import busy_team_can_be_on_time
 
     graph = _tiny_graph()
     routes = _RouteCache(graph)
@@ -182,7 +198,7 @@ def test_incident_waits_for_busy_responder_that_can_be_on_time():
     now = 3.0  # R2 would arrive at 6 > 5 (late)
     free_at = {"R1": 4.0, "R2": 0.0}  # R1 busy until 4, then 4 + 1 = 5 <= 5
 
-    assert busy_responder_can_be_on_time(
+    assert busy_team_can_be_on_time(
         inc_a, free_at, locations, responders, now, routes
     )
     # Because it waits, the late free responder R2 is not dispatched now.
@@ -194,7 +210,7 @@ def test_incident_waits_for_busy_responder_that_can_be_on_time():
 
 
 def test_no_wait_when_nobody_can_be_on_time():
-    from ers.allocation import busy_responder_can_be_on_time
+    from ers.allocation import busy_team_can_be_on_time
 
     graph = _tiny_graph()
     routes = _RouteCache(graph)
@@ -206,12 +222,12 @@ def test_no_wait_when_nobody_can_be_on_time():
     locations = {"R1": "P1", "R2": "P2"}
     free_at = {"R1": 4.0, "R2": 0.0}
 
-    assert not busy_responder_can_be_on_time(
+    assert not busy_team_can_be_on_time(
         inc_a, free_at, locations, responders, 0.0, routes
     )
     # So the free R2 is sent immediately, arriving late (3 > 2).
     choice = solve_event_csp(
         [inc_a], ["R2"], locations, responders, now=0.0, routes=routes
     )
-    assert choice["A"].responder_id == "R2"
+    assert choice["A"].responder_ids == ("R2",)
     assert not choice["A"].on_time

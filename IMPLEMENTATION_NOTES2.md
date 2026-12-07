@@ -159,3 +159,829 @@ Step 0 is done; no logic was written.
 Nothing is committed yet.
 
 **Next:** step A1, the data loader (multi-skill requirements and `shifts.csv`).
+
+---
+
+## Q4 — Commit myself, start A1 (interrupted)
+
+> i prefer to commit myself. next start with A1
+
+**Answer.** Interrupted by Q5 before an answer was given.
+
+---
+
+## Q5 — Start A1; I make every decision and validate all code
+
+> i prefer to commit mysfelf. next start with A1 but let me make every decision and
+> explain both options. also let me validate everycode before adding it to the codebase.
+
+**Answer.** New working rules: Tyas commits; every decision is presented as two
+explained options; no code enters the codebase before Tyas has validated it.
+
+**What was checked first.**
+- `ers/data_loader.py` was read in full.
+- Every use of the fields A1 changes was found: `required_capability` in
+  `allocation.py:138,253`, `validator.py:125`, `tests/test_allocation.py:35,69` and
+  `tests/test_validator.py:83`.
+- The roster: all 30 responders have shifts, no shift has start ≥ end, no two shifts of
+  the same responder overlap. On duty per hour: 17–25 responders. 17 are on duty at
+  t = 0.
+
+**A1 decisions put to Tyas (no code written yet):**
+1. **Required skills.**
+   - A: rename the field to `required_capabilities` (a set). Old code breaks loudly.
+   - B: keep the raw text and add a `required_capabilities` set property. Old code
+     keeps running, but would silently treat a multi-skill incident as unservable.
+2. **Where shifts live.**
+   - A: a `shifts` field plus `on_duty(t)`, `shift_end(t)`, `next_shift_start(t)` on
+     `Responder`.
+   - B: a separate `Scenario.shifts` dict plus a new `ers/shifts.py` module.
+3. **Scenarios without `shifts.csv` (the Assignment 1 scenarios S1–S3).**
+   - A: always on duty, so S1–S3 behave exactly as in Assignment 1.
+   - B: `shifts.csv` is required, and S1–S3 can no longer be loaded.
+4. **Bad roster data** (a missing or unknown responder, start ≥ end, overlapping
+   shifts).
+   - A: tolerate it (a missing responder is never on duty; overlaps are merged).
+   - B: fail loudly with a `ValueError`.
+
+**Proposed tests:** a new `tests/test_data_loader.py`, built on a temporary folder
+(city files + a hand-written `incidents.csv`), so the tests don't depend on the
+git-ignored `data/` folder.
+
+---
+
+## Q6 — A1 decisions
+
+> 1 B, 2 A, 3 A, 4 B
+
+**Decisions taken by Tyas:**
+1. **B**: keep the raw `required_capability` text and add a `required_capabilities`
+   set property.
+2. **A**: shifts are stored on `Responder`, with `on_duty(t)`, `shift_end(t)` and
+   `next_shift_start(t)`.
+3. **A**: without `shifts.csv` every responder is always on duty (`[0, ∞)`).
+4. **B**: bad roster data raises a `ValueError`.
+
+**Answer.** Showed the complete code for the chosen options for review: the changes
+to `ers/data_loader.py` and the new `tests/test_data_loader.py`. Before showing it,
+the code was applied to a *copy* of the repo in a scratch folder and checked there.
+The real codebase was untouched until approval.
+
+**Checks run on the copy:**
+- Full test suite: 58 passed (47 existing + 11 new).
+- S1–S3 regression: `plan.json` and `statistics.txt` from the changed loader are
+  byte-identical to the ones from the current code. That confirms decision 3A keeps
+  Assignment 1 behaviour unchanged.
+
+**Known gap until A2/A6 (consequence of decision 1B):** `allocation.py` and
+`validator.py` still compare the raw text (`required_capability in capabilities`),
+so a multi-skill incident would look unservable. They also don't check `on_duty` yet.
+
+---
+
+## Q7 — Add A1, start A2
+
+> yes add it and start A2
+
+**Answer.** A1 was added to the codebase: the reviewed `ers/data_loader.py` and the
+new `tests/test_data_loader.py`, copied from the checked scratch copy. In the repo:
+58 tests pass.
+
+**A2: multi-skill teams in the allocation (`ers/allocation.py`).** Decisions put to
+Tyas (no code written yet):
+
+1. **How a team is dispatched.**
+   - A: the whole team at one decision moment. Everyone departs now, and nobody is
+     sent until the full skill set is available.
+   - B: members one at a time as they become free. The incident remembers which
+     skills are already coming.
+2. **When a team meets the deadline.**
+   - A: when the *last* member arrives, i.e. all skills are on scene.
+   - B: when the *first* member arrives.
+3. **Which team is preferred** when several can be on time.
+   - A: the fastest team (earliest arrival of the last member).
+   - B: the smallest team (fewest responders), then fastest.
+4. **Waiting rule for multi-skill incidents.**
+   - A: per-skill check. Wait if every required skill can still be on time, through
+     a free or currently busy responder.
+   - B: only single-skill incidents wait; multi-skill incidents take the best team
+     immediately.
+
+Fixed, not a choice: only *minimal* teams are considered (no member can be removed
+without losing a required skill). A redundant member does not shorten the work and
+would only tie up a responder.
+
+Data check (96 training days): every multi-skill combination can be covered by one
+responder, but only by 2–6 specific ones. `Medical emergency;Rescue` (4.3% of
+incidents) only by R5 or R10. Teams of two are needed when those are busy or off duty.
+
+---
+
+## Q8 — A2 decisions 1–3; explain decision 4 better
+
+> 1 A, 2 A, 3 A, and can explain the choice for decision 4 better
+
+**Decisions taken by Tyas:** 1A (whole team dispatched at once), 2A (deadline met when
+the last member arrives), 3A (fastest team first, then shortest total travel).
+
+**Correction.** In Q7, Option A of decision 4 was called an "exact per-skill check".
+That is wrong once decision 1A is taken. A team departs together, at the moment its
+*last* member becomes free, so one member's waiting delays the others. Checking each
+skill on its own is therefore too optimistic: it can say "wait" when no team can
+actually be on time. Option A is corrected to a **team check**.
+
+**Decision 4, explained with an example.** At t = 1000, incident I7 needs
+{Medical emergency, Rescue} and has deadline 1600.
+- R1 (Medical emergency) is free and 300 s away.
+- R11 (Rescue) is free but 900 s away.
+- R16 (Rescue) is busy until 1200, and 200 s away from its current job.
+
+| | What happens | Team complete | Result |
+|---|---|---|---|
+| Free team now | R1 + R11 leave at 1000 | 1900 | 300 s late |
+| Team with R16 | R1 + R16 leave together at 1200 | 1500 (R1 1500, R16 1400) | on time |
+
+- **Option A (team check):** wait if some minimal covering team (members free now or
+  busy now) can be complete by the deadline when it departs together at the moment
+  its last member is free. Here {R1, R16} can, so I7 waits. At 1200 (R16 frees up,
+  which is a decision moment) the CSP sends R1 + R16, and I7 is on time. R11 is not
+  tied up on a 900 s drive. For single-skill incidents this is exactly the
+  Assignment 1 rule, so S1–S3 must stay identical.
+- **Option B (no waiting for multi-skill incidents):** I7 gets R1 + R11 immediately
+  and is 300 s late. R11 is busy longer because of the long drive.
+- **When A goes wrong:** waiting is a bet. Say a Critical incident needing Rescue
+  appears at 1100 near R16. At 1200 the CSP gives R16 to that Critical incident
+  (higher priority). I7 waited for nothing: R1 + R11 now leave at 1200 and arrive at
+  2100, which is 500 s late instead of 300. The Assignment 1 rule had the same risk.
+  The Assignment 1 evidence for waiting: Scenario 3 had 9/20 deadlines met with the
+  wait rule versus 8/20 with plain serve-late.
+
+---
+
+## Q9 — Decision 4: B (later changed)
+
+> 4 B
+
+**Answer.** Work on A2 started with 4B (only single-skill incidents wait). Interrupted
+by Q10 before it was finished.
+
+---
+
+## Q10 — Decision 4: A after all
+
+> nevermind do 4A
+
+**Final A2 decisions:** 1A (whole team at once), 2A (deadline = last member's
+arrival), 3A (fastest team, then shortest total travel), **4A** (team check for
+waiting).
+
+**Answer.** Wrote A2 in a scratch copy of the repo and showed the full code for review
+before it went into the codebase.
+
+**Code changes (`ers/allocation.py`):**
+- `_Candidate` is now a team: `responder_ids`, `paths` and `travel_times`, one per
+  member. `arrival_time` is the last member's arrival.
+- `_candidates_for_incident` enumerates all **minimal** teams
+  (`itertools.combinations` of size 1…number of needed skills, filtered by the new
+  `_is_minimal_team`). They are sorted on-time first, then fastest team, then
+  shortest total travel.
+- CSP: forward checking removes the **whole team** from other domains. The score gets
+  one extra criterion, so it is now (served, on-time, −lateness, −total response,
+  −total travel).
+- `busy_responder_can_be_on_time` → `busy_team_can_be_on_time`. It tries every
+  minimal team with at least one busy member; the team departs when its last member
+  is free. For single-skill incidents this is exactly the Assignment 1 rule.
+- `Assignment` gets `team_arrival_time`; `meets_deadline` uses it. One `Assignment`
+  per team member. Every member stays busy until team arrival + `time_required`.
+
+**Tests:**
+- `tests/test_allocation.py` was updated for teams.
+- New `tests/test_teams.py` (6 tests) uses a hand-checkable graph.
+
+**Checks (scratch copy):**
+- 64 tests pass.
+- S1–S3 `plan.json` and `statistics.txt` are byte-identical to the Assignment 1
+  output.
+- Mutation checks: changing `max` → `min` for the team arrival makes 4 team tests
+  fail; dropping "depart together" from the wait check makes 1 test fail.
+
+**Observation, not a baseline:** shifts are not enforced yet, so all 30 responders
+are on duty all day. On generated days 1–3 (seed 42) the planner ran in ~1 s per
+day. At most 18–24 incidents were open in one CSP, but at those moments few
+responders were free, so the search stayed small. Whether A3 (limiting the CSP) is
+needed is re-measured after A4/A5.
+
+**Still open:**
+- `stats.py` counts `len(assignments)` as "incidents handled", which is wrong for
+  teams.
+- The validator rejects several plan entries per incident.
+- Both are fixed in A6.
+
+---
+
+## Q11 — Add A2, start A3
+
+> yes add it and start A3
+
+**Answer.** A2 was added to the codebase (`ers/allocation.py`,
+`tests/test_allocation.py`, new `tests/test_teams.py`). In the repo: 64 tests pass.
+
+**A3 started with measurements instead of code.** The plan assumed the CSP would
+explode on 400-incident days. A scratch script (not part of the project) timed every
+CSP call and counted the backtracking nodes actually visited.
+
+| Load | Days | CSP calls | Slowest CSP call | Most open incidents in one call | Most search nodes in one call |
+|---|---|---|---|---|---|
+| normal (scale 1.0, training days 1–20) | 20 | 13 941 | 0.014 s | 26 | 240 (day 1) |
+| 1.5× (seed 5, scratch) | 3 | 3 588 | 0.014 s | 58 | — |
+| 2.5× (seed 5, scratch) | 3 | 4 782 | 0.156 s | 235 | 7 830 (day 1) |
+
+**Why it stays cheap (measured, then explained):**
+- The upper bound (product of domain sizes) reaches about 10⁴⁵, but the search only
+  visits a few thousand nodes.
+- Many open incidents only happen when **few responders are free** (5–8 in the slowest
+  calls). Once those few are used, forward checking leaves every other incident with
+  only "unassigned", so each of those adds one node instead of a branching factor.
+  MRV takes those incidents first.
+- The worst case is still exponential: many open incidents *and* many free
+  responders at the same time.
+- Not measured yet: the start of a shift, when several responders come on duty at
+  once while a queue exists. That needs A4.
+
+**Side observation:** at 2.5× load a day took about 40 s, and only about 30% of that
+was CSP time. The rest is other per-moment work (the wait check over all open
+incidents, scanning the incident list). Relevant later if the simulator must run many
+times (RL).
+
+**Decision put to Tyas:**
+- A: add limits now (k teams per incident, N incidents per CSP).
+- B: no limits, keep the exhaustive CSP, and re-measure after A4/A5.
+
+---
+
+## Q12 — A3 decision; start A4
+
+> B, start A4
+
+**Decision taken by Tyas:** A3 = **B**. No limits on the CSP; keep it exhaustive and
+re-measure after A4/A5, especially at shift starts. A3 adds no code.
+
+**A4: shifts in the allocation.** Facts measured first (roster + generated day 1):
+- Shifts: 70 in total, mostly 4 h, a few 1 h; 240 responder-hours on duty per day.
+- The gap between two shifts of the same responder is **always exactly 2 h**.
+- Shift starts happen on the hour (3600, 7200, …), with 2–7 responders each.
+- Job length (departure → work done), day 1 before shifts were enforced: median
+  23 min, 90th percentile 35 min, max 54 min.
+
+**Fixed, not a choice:** every shift start becomes a decision moment. Otherwise a
+responder coming on duty would only be noticed at the next incident or free-up
+event, and an incident waiting for it might not be looked at again in time.
+
+**Decisions put to Tyas:**
+1. **Shift end.**
+   - A: only dispatch if the job is expected to be done before the shift ends (for
+     a team: for every member).
+   - B: dispatch whenever the responder is on duty at departure; overtime is
+     allowed to finish the job.
+2. **Location at the start of a shift.**
+   - A: back at its station (`start_location`).
+   - B: where its last job ended.
+3. **Who can an incident wait for?**
+   - A: only responders that are on duty now.
+   - B: also off-duty responders whose next shift starts early enough, using the
+     public roster.
+
+---
+
+## Q13 — A4 decisions
+
+> 1 B, but add an overtime limit of the median, so they can't have too long
+> assignments at the end of their shift, 2A,  3B
+
+**Decisions taken by Tyas:**
+1. **B + limit.** On duty at departure is enough, and overtime is allowed, but a job is
+   only started if it is expected to be done at most `MAX_OVERTIME` after the shift
+   ends (for a team: for every member).
+2. **A.** Every shift starts at the responder's station.
+3. **B.** An incident may also wait for off-duty responders whose next shift starts
+   early enough.
+
+**`MAX_OVERTIME` = 1362 s (22.7 min).** This is the median job length (departure →
+work done) over all **96 training days** (39 073 jobs). It was not taken from the
+earlier one-day figure (23 min), and validation and evaluation days were not used.
+It was measured with the A2 planner, before shifts were enforced.
+
+**Code (scratch copy, `ers/allocation.py`):**
+- `MAX_OVERTIME` constant.
+- `_within_overtime(responder, depart, finish)`: on duty at departure **and** done by
+  shift end + `MAX_OVERTIME`.
+- `_next_departure(responder, t_free, location, now)`: depart now if free and on
+  duty; otherwise when the job ends (if still on duty); otherwise at the next shift
+  start, from the station.
+- `_candidates_for_incident` drops teams that break a member's overtime limit.
+- `busy_team_can_be_on_time` uses `_next_departure`, so off-duty responders count
+  (3B). The team must be on duty together at departure, and the overtime limit is
+  checked.
+- `run_simulation`:
+  - every shift start is pushed as a decision moment;
+  - at a shift start a free responder's location is reset to its station (2A);
+  - `free_responder_ids` requires free **and** on duty.
+
+**Tests:** new `tests/test_shifts.py`, with 8 tests.
+- Unit tests on a hand-checkable graph: off duty → waits for its shift; overtime
+  boundary (exactly at the limit allowed, +1 s refused); the limit applies to every
+  team member; a new shift starts at the station; waiting for a responder whose shift
+  starts in time; no waiting when it starts too late; a team must be on duty
+  together.
+- Integration test: generates a real day (seed 42) with the supplied generator in a
+  temporary folder and checks every assignment independently: on duty at departure,
+  overtime limit respected, route starting at the station after a new shift or else
+  at the previous job.
+- A first version of one test failed because of a mistake in the *test* graph (the
+  detour P1→X→Y was shorter than the direct road P1→Y); the graph was fixed.
+
+**Checks:**
+- 72 tests pass.
+- S1–S3 output is byte-identical to Assignment 1.
+- Mutations caught: no overtime limit (3 tests fail), no location reset (2 fail),
+  wait rule ignoring off-duty responders (1 fails).
+- Mutation *not* caught: removing the on-duty filter from `free_responder_ids`. Not a
+  bug: `_within_overtime` also requires being on duty (`shift_end` is `None` when
+  off duty), so the rule is enforced twice.
+
+**A3 re-measured with shifts. The A3 question comes back.**
+- Normal load, training days 1–20: 46 s for 20 days, 15 250 CSP calls.
+  - At shift starts (220 calls): slowest call **1.8 s** (26 open incidents, 8 free
+    responders).
+  - At other moments: slowest 0.016 s.
+- 2.5× demand (scratch, seed 5): 3 days did **not finish within 10 minutes** (it was
+  stopped). Without shifts the same 3 days took about 2 minutes.
+- Exactly the risk flagged in A3: at a shift start several responders come on duty
+  while incidents are queued, so there are many open incidents *and* many free
+  responders.
+
+**Not a baseline yet** (stats and validator not adapted, A5 not done): training days
+1–20 with shifts, 7 921 of 8 132 incidents handled, 55.6% deadlines met. Without
+shifts it was about 78%, with 30 responders on duty instead of 17–25.
+
+---
+
+## Q14 — Does a new session start with the same context?
+
+> when im on a new session can the start from the same context you have
+
+**Answer.**
+- **No, not automatically.** A new session does not see this conversation.
+- **What does carry over:**
+  - `CLAUDE.md` (project rules);
+  - the memory files (working rules: decide every option, validate code before it
+    is added, commit yourself, log every prompt);
+  - everything in the repo, especially this file and `Report2.md`.
+- **To continue this exact conversation:** start Claude Code with `claude --continue`
+  (`-c`, the most recent conversation in this folder) or `claude --resume` (`-r`,
+  choose from a list).
+- **For a fresh session:** a memory pointer was saved that tells a new session to
+  read `IMPLEMENTATION_NOTES2.md` first. All decisions, measurements and the current
+  status are there.
+- **Not durable:** the scratch copies with code that is not yet approved (in the
+  session's temporary folder). Code that is still waiting for review is lost in a
+  new session and would be rebuilt from these notes.
+
+---
+
+## Q15 — Add A4; keep both checks; A3 stays B
+
+> yes add A4, keep both checks, A3 B but keep thinking if it is nessassary later
+
+**Decisions taken by Tyas:**
+- A4 is added.
+- Both on-duty checks stay (the explicit filter on free responders plus the one
+  inside `_within_overtime`).
+- A3 stays **B** (exhaustive CSP), but it remains an **open item**. It is raised
+  again:
+  - after A5, because the clock choice changes the decision moments;
+  - when choosing RL vs DL, because RL runs the simulator many times;
+  - before the final evaluation.
+
+**Answer.**
+- A4 was added (`ers/allocation.py`, new `tests/test_shifts.py`). In the repo: 72
+  tests pass.
+- The A3 follow-up was also saved in the status memory, so a new session sees it.
+
+**A5: incident releases.** A fact checked first: all timestamps are whole seconds
+(39 in S1–S3, 48 862 in the generated days).
+
+Fixed, not a choice:
+- The simulation only keeps incidents that were released.
+- Future timestamps are no longer pushed into the event list. Today every incident
+  timestamp is added up front, which is structural look-ahead.
+- The simulation keeps running after 12 h until the last job is done.
+- "Unhandled" = released but never served.
+
+Decisions put to Tyas:
+1. **Clock.**
+   - A: fixed 60 s ticks (the README example), releasing and deciding once a minute.
+   - B: poll `release_until` every second, and decide only when something changed
+     (new release, a responder free, a shift start).
+2. **Where incidents come from.**
+   - A: one `release_until(t)` interface with two sources: the live
+     `IncidentGenerator` and a CSV replayer for scenario folders.
+   - B: CSV replay only; the generator is only used to write folders.
+
+---
+
+## Q16 — A5 decisions; start A5
+
+> 1 B, 2 A, start A5
+
+**Decisions taken by Tyas:**
+1. **B**: ask the source every second, and decide only when something changed (new
+   release, a responder free, a shift start).
+2. **A**: one interface, two sources (live generator + CSV replay).
+
+**Code (scratch copy):**
+- New `ers/release.py`:
+  - `CsvReplay` and `GeneratorSource`, both with `release_until(t)` and the
+    generator's rule (each incident once, at the first call at or after its
+    timestamp; times finite and nondecreasing).
+  - `GeneratorSource` imports the supplied `IncidentGenerator` from `generator/`.
+  - `DAY_LENGTH = 12 h` (public in the README): the source is asked until then.
+- `ers/data_loader.py`:
+  - the row parsing became `incident_from_row` (used for CSV rows *and* generator
+    rows);
+  - `load_scenario(folder, load_incidents=False)` loads only the city.
+- `ers/allocation.py` (`run_simulation`):
+  - no incident timestamps in the event list any more;
+  - every moment = min(next internal event, next whole second ≤ 12 h);
+  - the source is asked at every moment;
+  - decide only if something was released or an internal event happened;
+  - only released incidents are kept;
+  - `AllocationResult` gets `released_incidents`.
+  - Without a source, incidents.csv is replayed (so `run.py` and the existing tests
+    still work).
+- `ers/planner.py`: new `plan_generated_day(seed, split, day, demand_scale)`, which
+  plans a day straight from the generator without writing files.
+
+**Tests:** new `tests/test_release.py`, 8 tests:
+- the release rule;
+- bad times are refused;
+- the generator source returns `Incident`s;
+- look-ahead test: the scenario's incident list is `None`, a spy source records each
+  release, and nothing is dispatched before its release;
+- the live generator and the replayed CSV of the same day give the **identical**
+  plan.
+
+**Checks:**
+- 80 tests pass.
+- S1–S3 byte-identical.
+- Training days 1–5: A5 plans are identical to the A4 plans, so 1B keeps the
+  decision moments the same. Same number of CSP calls on days 1–20 (15 250).
+- Mutations caught: releasing 1 s late (3 tests fail), the loop reading the
+  scenario's incident list (2 fail), no nondecreasing check (2 fail).
+- Speed, training days 1–20: 28.7 s (A4: 46.1 s), because the loop now only scans
+  released incidents.
+- A3 (still open): the slowest call at a shift start is 1.0 s, so the problem is
+  unchanged.
+
+---
+
+## Q17 — Add A5, start A6
+
+> yes add A5 and start A6
+
+**Answer.** A5 was added (`ers/release.py`, `ers/allocation.py`, `ers/data_loader.py`,
+`ers/planner.py`, `tests/test_release.py`). In the repo: 80 tests pass.
+
+**A6: validator and statistics.** What goes wrong today, measured on generated day 0
+(seed 42, run live with `plan_generated_day`):
+- The validator calls the plan **INVALID**:
+  - 214 × "missing capability" (it compares the raw `"A;B"` text with single skills);
+  - 348 × "path starts at …" (it doesn't know that a shift starts at the station, and
+    it frees team members at their own arrival instead of the team's);
+  - 38 × "incident assigned more than once" (exactly the 38 two-member teams).
+- `statistics.txt` counts plan lines instead of incidents: "452 incidents handled"
+  out of 420 (really 414), and deadlines met and response time per line.
+
+Fixed, not a choice:
+- The validator groups plan lines per incident into one team. It checks: same
+  departure time for all members; together all required skills; on duty at
+  departure; location reset to the station at a shift start; every member busy until
+  team arrival + `time_required`; at most one team per incident.
+- Statistics count per incident; the deadline uses the team's arrival (decision A2-2A).
+- Minimal teams are a planner preference, not a validity rule, so they are not
+  checked.
+
+Decisions put to Tyas:
+1. **The overtime limit in the validator.**
+   - A: an error (the plan is invalid if a job ends later than shift end +
+     `MAX_OVERTIME`).
+   - B: only reported in the statistics.
+2. **Response time with teams.**
+   - A: only "until the whole team is on scene".
+   - B: report both: whole team (main figure) and first responder on scene.
+3. **Extra statistics.**
+   - A: minimal: deadlines met per priority and the number of multi-member teams.
+   - B: also shift figures: jobs that end in overtime and the total overtime.
+
+---
+
+## Q18 — A6 decisions
+
+> 1 B, 2 B, 3 B
+
+**Decisions taken by Tyas:**
+1. **B**: the overtime limit is *not* a validator error (it is the planner's own
+   policy). Overtime is reported in the statistics.
+2. **B**: two response times. The main one is "whole team on scene"; next to it,
+   "first responder on scene".
+3. **B**: extra statistics: deadlines met per priority, the number of incidents with a
+   team of 2 or more, jobs ending in overtime and the total overtime.
+
+**Code (scratch copy):**
+- `ers/validator.py`:
+  - groups plan lines per incident into one team;
+  - team checks: no responder twice, everyone departs at the same time (otherwise
+    "served more than once"), and together every required skill;
+  - member checks: on duty at departure, start ≥ timestamp and ≥ free time,
+    location (back at the station if a shift started while it was free), path ends,
+    existing and non-blocked roads;
+  - team arrival = the last member's arrival; the deadline uses it; every member is
+    busy until team arrival + `time_required`.
+- `ers/stats.py`:
+  - the first five lines keep the Assignment 1 format exactly, but now count per
+    incident;
+  - new "Teams and shifts" block: first-on-scene, teams of 2+, deadlines per
+    priority, overtime;
+  - definitions updated.
+
+**Tests:**
+- `tests/test_validator.py` +5 (on generated day 0, seed 42): the plan is VALID;
+  refused: a team missing a skill, team members departing at different times, a
+  dispatch while off duty, and a member re-dispatched before the *team's* work is
+  done. The old helper now uses `required_capabilities`.
+- New `tests/test_stats.py`: one hand-checkable example (2-member team, a late
+  team, overtime, an unhandled incident) with every number derived in the docstring.
+
+**Checks:**
+- 86 tests pass.
+- S1–S3: `plan.json` byte-identical, and the first 8 lines of `statistics.txt`
+  identical.
+- Mutations: 5 tried, and 4 were caught at first. Not caught: "the validator frees
+  members at their own arrival", because it makes the validator *less* strict, so
+  valid plans stay valid. A test was added that feeds such a plan (an early member
+  re-dispatched before the team's work is done). Now all 5 are caught.
+- `run.py` on generated training day 1: plan **VALID** (before A6: INVALID with 600
+  errors).
+
+**Observed on generated training day 1 (not yet the baseline analysis, which is
+A8):**
+- 414/420 handled, 6 unhandled;
+- deadlines met 49.3% overall: Critical 20.6%, High 54.8%, Medium 60.6%, Low 39.7%;
+- average response 2391.9 s (first on scene 2368.7 s);
+- 38 incidents with a 2-member team;
+- 53 of 452 responder jobs end in overtime (total 34 902 s).
+
+Questions to look at in A8: why Critical is lowest, why the average response is so
+long, and why 6 incidents stay unhandled.
+
+---
+
+## Q19 — Add A6, start A7
+
+> yes add A6 and start A7
+
+**Answer.** A6 was added (`ers/validator.py`, `ers/stats.py`,
+`tests/test_validator.py`, new `tests/test_stats.py`). In the repo: 86 tests pass.
+
+**A7: testing the adaptations.** Inventory: 86 tests across 12 files. The
+Assignment 2 adaptations are covered by `test_data_loader.py`, `test_teams.py`,
+`test_shifts.py`, `test_release.py`, `test_validator.py` and `test_stats.py`.
+
+**Finding: why 6 incidents stay unhandled on generated training day 1.**
+- I414 (11.6 h) and I418 (11.85 h) arrive just before every shift ends at 12 h.
+- I68, I93 and I109 are Low incidents from 2–3 h, open for about 10 h. A trace of
+  every CSP call while they were open: in 112, 103 and 93 calls a team for them was
+  free, but in **every** one of those calls all those teams were given to other
+  incidents (High 242×, Medium 194×, Critical 154×, Low 50×). Nothing was idle while
+  it could have served them.
+- So this is **starvation, not a bug.** The CSP does what its score says (most
+  priority weight first). Under sustained load a Low incident can lose every round
+  until all shifts end. I285 (8.2 h, Low) is most likely the same.
+- Consequence for testing: the Assignment 1 rule "only unreachable incidents stay
+  unhandled" (`test_reachable_incidents_are_never_skipped`) no longer holds with
+  shifts. It was only tested on S1–S3, where everyone is always on duty.
+
+**Decision put to Tyas: starvation.**
+- A: accept it as a consequence of strict priority; document it as a limitation and
+  test the correct invariant instead.
+- B: add an anti-starvation rule (e.g. aging: a waiting incident's weight grows with
+  its waiting time).
+
+**Proposed extra tests (gaps):**
+1. **Never idle while able:** at every CSP call on a generated day, an open incident
+   that is not served has no candidate team whose members are all unused. This is
+   the general form of "serve late, never skip".
+2. **Reproducibility:** the same seed gives the identical plan twice (needed for the
+   "reproducibility" grading point).
+3. **End-to-end:** `run.py` on a generated folder writes VALID output with the new
+   statistics lines (so far only tested on S1–S3).
+
+---
+
+## Q20 — Starvation: A; add the 3 tests
+
+> A, yes add the 3 tests
+
+**Decision taken by Tyas:** **A**. Starvation is accepted as a consequence of strict
+priority and documented as a limitation; the correct invariant is tested instead.
+No anti-starvation rule (aging is a candidate for "Further improvements").
+
+**Code (scratch copy):**
+- New `tests/test_generated_day.py`, using seed 42, validation day 0, generated once
+  per test module into a temporary folder:
+  1. `test_no_incident_waits_while_a_team_for_it_is_idle`: wraps `solve_event_csp`.
+     At every decision moment, each open incident that is not served must have no
+     candidate team whose members are all unused. It uses the same domain the CSP
+     had, so a *waiting* incident may leave a late team idle. It also checks that it
+     ran at more than 100 moments.
+  2. `test_same_seed_gives_the_same_plan`: plans the day in **two separate Python
+     processes with different `PYTHONHASHSEED`** and compares a SHA-256 of plan +
+     statistics. The first version ran twice in one process; that cannot catch
+     results that depend on the iteration order of a set of strings, which changes
+     between processes.
+  3. `test_run_py_on_a_generated_day`: `run.py` returns 0 (the plan validates) and
+     `statistics.txt` contains the new lines.
+- Documentation (decision A):
+  - the `ers/allocation.py` docstring states the invariant ("never idle while
+    able") and the starvation limitation;
+  - the old `test_reachable_incidents_are_never_skipped` docstring says it only
+    holds without shifts, and points to the new test.
+  - Only docstrings changed in those two files.
+
+**Checks:**
+- 89 tests pass.
+- Mutations, all caught by the intended test:
+  - "the CSP never assigns Low incidents" → test 1 fails;
+  - "free responders taken from a `set`" (order depends on the hash seed) → test 2
+    fails;
+  - "statistics without the new block" → test 3 fails.
+- A first mutation for test 1 ("minimise lateness before serving") was dropped: it
+  made the queue grow until the CSP exploded (the A3 problem again) and did not
+  finish in 10 minutes.
+
+---
+
+## Q21 — Add A7, start A8
+
+> yes add A7 and start A8
+
+**Answer.** A7 was added (`tests/test_generated_day.py`, plus docstrings in
+`ers/allocation.py` and `tests/test_allocation.py`). In the repo: 89 tests pass.
+A1–A7 are not committed yet, so Tyas was reminded (Tyas commits).
+
+**A8: the baseline on the validation days.** The goal is baseline numbers that the
+learning component will be compared with later. They come from the 24 validation
+days (seed 42); the 8 evaluation days (seed 73) stay untouched until the final
+frozen comparison.
+
+The open questions from A6/A7 are answered with these numbers:
+- why Critical is the lowest;
+- why the average response is about 40 minutes;
+- how often starvation happens;
+- A3 timing per day.
+
+Decisions put to Tyas:
+1. **Script.**
+   - A: a reusable `evaluate.py` (any set of days, written per day + summary), which
+     will be used again for the frozen evaluation in Phase C.
+   - B: a one-off baseline script now; the evaluation script later.
+2. **Where the days come from.**
+   - A: live from the generator by seed/split/day (`plan_generated_day`), so
+     nothing depends on the git-ignored `data/` folder.
+   - B: the scenario folders in `data/` (CSV replay).
+3. **What is saved.**
+   - A: one row per day (CSV) + a summary (mean, standard deviation, min, max).
+   - B: A + one row per incident (CSV), for deeper analysis such as waiting times
+     per priority.
+
+---
+
+## Q22 — A8 decisions
+
+> 1 A, 2 A, 3 B
+
+**Decisions taken by Tyas:** 1A (a reusable `evaluate.py`), 2A (days live from the
+generator), 3B (per day + per incident + summary).
+
+**Code (scratch copy):**
+- `ers/stats.py` was split:
+  - `compute_metrics(result)` returns every figure as a number (dict);
+  - `build_statistics` only formats it;
+  - `group_teams` and `PRIORITIES` are shared helpers.
+  - Reason: `statistics.txt` and `evaluate.py` must compute every figure in exactly
+    one way (decision 1A). `statistics.txt` is byte-identical (S1–S3 + validation
+    day 0).
+- New `evaluate.py`:
+  - CLI `--seed --split --days [--first-day] [--demand-scale] --out`;
+  - per day: `plan_generated_day` (timed), the validator, `compute_metrics`;
+  - writes `days.csv`, `incidents.csv` and `summary.txt` (mean, standard deviation
+    with n−1, min, max per figure + the exact command);
+  - exit code 1 if a plan is invalid.
+  - `incidents.csv` columns: queue_wait = departure − timestamp, drive_time = team
+    arrival − departure, response = their sum, lateness, met_deadline (team
+    arrival), team_size.
+- New `tests/test_evaluate.py` (4 tests, 2 validation days):
+  - one row per day and all plans valid;
+  - the incident rows agree with the day rows (two ways of counting);
+  - the timing adds up;
+  - the summary header and command.
+
+**Checks:**
+- 93 tests pass.
+- The mutation "incidents.csv judges the deadline on the first member" is caught
+  (2 tests fail).
+- The baseline itself was **not run yet**; it is only run after approval.
+
+---
+
+## Q23 — Add A8, commit results, run the baseline
+
+> yes add A8, A, run the baseline
+
+**Decisions taken by Tyas:** A8 is added (`ers/stats.py`, `evaluate.py`,
+`tests/test_evaluate.py`; 93 tests pass). `results/` is **committed** (A), not
+git-ignored.
+
+**Baseline run** (24 validation days, 27 s in total):
+
+```sh
+python evaluate.py --seed 42 --split validation --days 24 --out results/baseline_validation
+```
+
+All 24 plans are VALID. Mean ± standard deviation over the 24 days (`summary.txt`):
+
+| Figure | Mean | Std | Min | Max |
+|---|---|---|---|---|
+| Incidents per day | 407.9 | 19.4 | 371 | 442 |
+| Deadlines met (% of all) | 55.6 | 4.1 | 46.7 | 62.3 |
+| Critical met (%) | 30.5 | 6.2 | 18.2 | 44.0 |
+| High met (%) | 58.3 | 5.8 | 41.3 | 67.3 |
+| Medium met (%) | 63.9 | 5.1 | 55.1 | 73.9 |
+| Low met (%) | 52.6 | 7.8 | 36.8 | 65.7 |
+| Unhandled per day | 11.8 | 7.3 | 2 | 29 |
+| Average response (s) | 1784.9 | 231.9 | 1366 | 2286 |
+| Average first-on-scene (s) | 1760.1 | 234.0 | 1327 | 2262 |
+| Incidents with a 2-member team | 42.5 | 4.8 | 33 | 52 |
+| Overtime jobs per day | 46.1 | 4.7 | 33 | 53 |
+| Planning run time per day (s) | 1.09 | 0.42 | 0.61 | 2.41 |
+
+**Analysis of the open questions** (from `incidents.csv`, 9 789 incidents). These are
+measured facts; the interpretation for the report is Tyas's.
+
+*Per priority, handled incidents, medians in seconds:*
+
+| Priority | Handled | Multi-skill | Slack (deadline − timestamp) | Queue wait | Drive time | Response | Mean response |
+|---|---|---|---|---|---|---|---|
+| Critical | 1 376 | 67% | 422 | 176 | 372 | 655 | 759 |
+| High | 2 764 | 48% | 776 | 225 | 335 | 676 | 1 028 |
+| Medium | 3 796 | 33% | 1 318 | 331 | 353 | 851 | 1 983 |
+| Low | 1 569 | 27% | 2 114 | 891 | 376 | 1 347 | 3 573 |
+
+*Why late?* For late handled incidents, the share where one part alone is already
+longer than the slack. "Drive" = the drive of the team that was actually sent; a
+closer team may have been busy, so this does not prove on time was impossible.
+
+| Priority | Late | Drive alone > slack | Queue alone > slack | Only the sum > slack |
+|---|---|---|---|---|
+| Critical | 956 | 632 (66%) | 379 (40%) | 145 |
+| High | 1 149 | 350 (30%) | 623 (54%) | 292 |
+| Medium | 1 304 | 70 (5%) | 1 081 (83%) | 198 |
+| Low | 666 | 0 (0%) | 631 (95%) | 35 |
+
+**Facts per open question:**
+- **Critical lowest:**
+  - Critical has the smallest median queue wait (176 s), so priority works in the
+    queue.
+  - But its median slack (422 s) is about the same as the median drive (372 s).
+    Two thirds of the late Criticals are late on the drive alone.
+  - 67% of Critical incidents need two skills.
+- **Long average response:**
+  - On these validation days it is about 30 min (1 785 s); training day 1 was about
+    40 min.
+  - The median response is much lower than the mean (e.g. Low: 1 347 vs 3 573 s).
+  - Queue wait: median 269 s, mean 1 378 s, 90th percentile 4 681 s; 28% of
+    incidents wait 0 s.
+  - Drive: median 355 s, mean 413 s.
+  - So the mean is driven by a long tail of queued (mostly Low/Medium) incidents,
+    not by driving.
+- **Unhandled:**
+  - 284 of 9 789 (2.9%): Low 162, Medium 109, High 9, Critical 4.
+  - 266 of them were released at ≥ 8 h, 102 in the last hour, and only 18 between
+    1 h and 7 h.
+  - So it is mostly end-of-day backlog that is still open when all shifts end at
+    12 h, and less often starvation all day.
+- **A3 (open item):** at normal load at most 2.4 s per day (mean 1.1 s), so no
+  problem here. The heavy-load risk stays a documented limitation.
+
+**Phase A is complete.** Next is Phase B, the learning component: the RL vs DL
+decision from the start.

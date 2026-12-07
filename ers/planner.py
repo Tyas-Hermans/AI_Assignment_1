@@ -10,6 +10,7 @@ and exposes the result in the shape the output writers and validator need.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from typing import List
 
@@ -18,6 +19,7 @@ from .bayes import compute_road_status_beliefs
 from .data_loader import Scenario, load_scenario
 from .graph import PlanningGraph, PlanningParams, build_planning_graph
 from .hmm import compute_traffic_beliefs
+from .release import CITY_DIR, GeneratorSource
 
 
 @dataclass
@@ -61,15 +63,46 @@ def _round(value: float) -> float:
     return value
 
 
+def _build_graph(scenario: Scenario, params: PlanningParams) -> PlanningGraph:
+    """Bayes (road status) + HMM (traffic) -> expected travel times."""
+    status_beliefs = compute_road_status_beliefs(scenario)
+    traffic_beliefs = compute_traffic_beliefs(scenario)
+    return build_planning_graph(scenario, status_beliefs, traffic_beliefs, params)
+
+
 def plan_scenario(
     folder: str, params: PlanningParams = PlanningParams()
 ) -> PlanResult:
-    """Run the whole pipeline on a scenario folder and return the plan."""
+    """Run the whole pipeline on a scenario folder (incidents.csv is replayed)."""
     scenario = load_scenario(folder)
-    status_beliefs = compute_road_status_beliefs(scenario)
-    traffic_beliefs = compute_traffic_beliefs(scenario)
-    graph = build_planning_graph(scenario, status_beliefs, traffic_beliefs, params)
+    graph = _build_graph(scenario, params)
     result: AllocationResult = run_simulation(scenario, graph)
+    return PlanResult(
+        scenario=scenario,
+        graph=graph,
+        assignments=result.assignments,
+        unhandled_incident_ids=result.unhandled_incident_ids,
+    )
+
+
+def plan_generated_day(
+    seed: int, split: str = "training", day: int = 0, demand_scale: float = 1.0,
+    params: PlanningParams = PlanningParams(),
+) -> PlanResult:
+    """Run the pipeline on one generated day, released live by the generator.
+
+    The city (graph, responders, shifts, road inputs) comes from generator/city;
+    the incidents come only from ``GeneratorSource``. After the run, the released
+    incidents are stored in the returned scenario, so statistics and validation
+    can be computed afterwards exactly as for a scenario folder.
+    """
+    city = load_scenario(CITY_DIR, load_incidents=False)
+    graph = _build_graph(city, params)
+    source = GeneratorSource(seed, split, day, demand_scale)
+    result = run_simulation(city, graph, source=source)
+    scenario = dataclasses.replace(
+        city, name=f"seed{seed}-{split}-day{day}", incidents=result.released_incidents
+    )
     return PlanResult(
         scenario=scenario,
         graph=graph,
