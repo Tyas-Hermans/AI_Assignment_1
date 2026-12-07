@@ -18,5 +18,8 @@ env/
 /statistics.txt
 /out/
 
+# Assignment 2: generated incident days (reproducible from seeds, see README)
+/data/
+
 # OS
 .DS_Store
