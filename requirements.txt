@@ -1,3 +1,6 @@
-# Runtime: the system itself uses only the Python standard library.
-# This dependency is needed only to run the test suite.
+# Runtime: the Python standard library plus numpy, which runs the demand
+# forecast network (ers/mlp.py). The exact version is pinned so that training
+# reproduces the saved model's weights.
+numpy==2.5.5
+# Needed only to run the test suite.
 pytest>=7.0

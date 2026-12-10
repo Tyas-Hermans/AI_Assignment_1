@@ -1,0 +1,34 @@
+Command: python evaluate.py --seed 42 --split validation --days 24 --policy forecast --min-gain 2 --out results/tuning_validation/min_gain_2
+Days: 24
+
+figure                             mean        std        min        max
+incidents                        407.88      19.36     371.00     442.00
+handled                          395.33      17.12     367.00     432.00
+unhandled                         12.54       7.64       2.00      30.00
+responders_used                   30.00       0.00      30.00      30.00
+deadlines_met                    225.67       9.53     210.00     246.00
+pct_met                           55.45       3.59      48.63      63.61
+avg_response                    1792.24     278.33    1239.49    2391.31
+avg_first_on_scene              1767.71     280.10    1211.36    2365.26
+multi_member_teams                42.88       5.48      36.00      56.00
+responder_jobs                   438.21      17.72     404.00     473.00
+overtime_jobs                     45.75       5.60      35.00      56.00
+overtime_total_s               30279.03    4013.31   21726.83   37707.91
+reposition_moves                  60.25       8.69      44.00      76.00
+reposition_interrupted             4.42       2.10       1.00       8.00
+reposition_drive_s             21339.99    3354.67   15561.37   28113.83
+total_Critical                    57.50       7.68      43.00      72.00
+met_Critical                      17.54       4.10      10.00      26.00
+pct_met_Critical                  30.46       5.75      20.00      44.07
+total_High                       115.54      11.37      96.00     140.00
+met_High                          66.58       7.72      51.00      80.00
+pct_met_High                      57.71       4.92      46.36      65.71
+total_Medium                     162.71      10.53     147.00     184.00
+met_Medium                       103.67       7.25      89.00     117.00
+pct_met_Medium                    63.86       4.84      56.02      74.15
+total_Low                         72.12       7.14      61.00      96.00
+met_Low                           37.88       4.44      28.00      45.00
+pct_met_Low                       52.85       6.96      36.84      64.29
+runtime_s                          3.40       1.38       1.78       7.93
+
+All plans valid: True

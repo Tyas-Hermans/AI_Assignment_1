@@ -18,6 +18,12 @@ checks every operational constraint:
 - every member is on duty at departure;
 - whether the deadline is met by the whole team (reported, not required).
 
+A reposition move (Phase B) is a line with ``incident_id`` null. It is checked
+like a job without work on scene: the responder exists and is on duty at
+departure, departs no earlier than it is free, the path starts where it is and
+uses only existing, non-blocked roads. Afterwards it stands at the last node of
+the path and is free from its arrival there.
+
 The overtime limit is the planner's own policy, not a rule of the assignment,
 so it is not checked here; statistics.txt reports the overtime instead.
 
@@ -40,7 +46,7 @@ from .hmm import compute_traffic_beliefs
 
 @dataclass
 class AssignmentCheck:
-    incident_id: str
+    incident_id: Optional[str]  # None for a reposition move
     responder_id: str
     errors: List[str] = field(default_factory=list)
     arrival_time: Optional[float] = None       # this member's arrival
@@ -72,8 +78,9 @@ class ValidationReport:
                 if c.meets_deadline is None
                 else ("met" if c.meets_deadline else "MISSED")
             )
+            target = "reposition move" if c.incident_id is None else c.incident_id
             lines.append(
-                f"  [{status}] {c.responder_id} -> {c.incident_id} "
+                f"  [{status}] {c.responder_id} -> {target} "
                 f"(deadline {deadline})"
             )
             for err in c.errors:
@@ -103,16 +110,28 @@ def validate_plan(
     current_location: Dict[str, str] = {r.id: r.start_location for r in scenario.responders}
     free_time: Dict[str, float] = {r.id: r.free_at for r in scenario.responders}
 
-    # One team per incident: group the plan lines by incident.
+    # One team per incident: group the plan lines by incident. Reposition
+    # moves (incident_id null) are checked one by one.
     teams: Dict[str, List[dict]] = {}
+    moves: List[dict] = []
     for entry in plan:
-        teams.setdefault(entry.get("incident_id"), []).append(entry)
+        if entry.get("incident_id") is None:
+            moves.append(entry)
+        else:
+            teams.setdefault(entry.get("incident_id"), []).append(entry)
 
-    # Process the teams in dispatch-time order, as they would actually occur.
+    # Process teams and moves in departure-time order, as they would occur.
     def first_departure(iid: str) -> float:
         return min(float(e.get("time", 0.0)) for e in teams[iid])
 
-    for iid in sorted(teams, key=lambda i: (first_departure(i), str(i))):
+    steps = [((first_departure(i), 0, str(i)), i, None) for i in teams]
+    steps += [((float(m.get("time", 0.0)), 1, str(k)), None, m) for k, m in enumerate(moves)]
+    for _, iid, move in sorted(steps, key=lambda s: s[0]):
+        if move is not None:
+            report.checks.append(
+                _check_move(move, scenario, graph, responders, current_location, free_time)
+            )
+            continue
         entries = teams[iid]
         checks = [
             AssignmentCheck(incident_id=iid, responder_id=e.get("responder_id"))
@@ -211,6 +230,44 @@ def validate_plan(
                     current_location[rid] = incident.location
 
     return report
+
+
+def _check_move(entry, scenario, graph, responders, current_location, free_time) -> AssignmentCheck:
+    """Check one reposition move and, if it is valid, update the responder state."""
+    rid = entry.get("responder_id")
+    check = AssignmentCheck(incident_id=None, responder_id=rid)
+    path = entry.get("path", [])
+    start = float(entry.get("time", 0.0))
+    if rid not in responders:
+        check.errors.append(f"unknown responder '{rid}'")
+        return check
+    responder = responders[rid]
+    if not responder.on_duty(start):
+        check.errors.append(f"off duty at departure ({start})")
+    if start < free_time[rid] - 1e-9:
+        check.errors.append(f"starts at {start} before responder free at {free_time[rid]}")
+    location = current_location[rid]
+    if any(free_time[rid] <= s <= start for s, _ in responder.shifts):
+        location = responder.start_location
+    if len(path) < 2:
+        check.errors.append("a move needs a path of at least two nodes")
+        return check
+    if path[0] != location:
+        check.errors.append(f"path starts at {path[0]}, responder is at {location}")
+    travel = 0.0
+    for u, v in zip(path, path[1:]):
+        key = (u, v)
+        if key not in scenario.graph.roads:
+            check.errors.append(f"road {u}->{v} does not exist")
+            continue
+        if key in graph.blocked:
+            check.errors.append(f"road {u}->{v} is believed blocked")
+        travel += graph.costs.get(key, 0.0)
+    check.arrival_time = start + travel
+    if check.ok:
+        free_time[rid] = start + travel
+        current_location[rid] = path[-1]
+    return check
 
 
 def validate_plan_file(scenario_folder: str, plan_path: str) -> ValidationReport:

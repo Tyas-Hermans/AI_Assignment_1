@@ -95,6 +95,9 @@ def compute_metrics(result: PlanResult) -> dict:
         "responder_jobs": len(result.assignments),
         "overtime_jobs": overtime_jobs,
         "overtime_total_s": overtime_total,
+        "reposition_moves": len(result.moves or []),
+        "reposition_interrupted": sum(m.interrupted for m in result.moves or []),
+        "reposition_drive_s": sum(m.arrival_time - m.start_time for m in result.moves or []),
     }
     for priority in PRIORITIES:
         of_priority = [i.id for i in incidents if i.priority == priority]
@@ -137,6 +140,12 @@ def build_statistics(result: PlanResult) -> str:
         f" * Responder jobs ending in overtime: {m['overtime_jobs']} of {m['responder_jobs']}"
         f" (total overtime {m['overtime_total_s']:.1f} s)"
     )
+    if result.moves is not None:  # only when repositioning was used
+        lines.append(
+            f" * Reposition moves: {m['reposition_moves']} "
+            f"({m['reposition_interrupted']} cut short by a dispatch; "
+            f"total driving {m['reposition_drive_s']:.1f} s)"
+        )
     lines.append("")
     lines.append(_DEFINITIONS)
     return "\n".join(lines)

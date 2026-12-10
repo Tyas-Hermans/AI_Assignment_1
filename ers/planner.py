@@ -12,14 +12,15 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
 
-from .allocation import Assignment, AllocationResult, run_simulation
+from .allocation import Assignment, AllocationResult, Move, run_simulation
 from .bayes import compute_road_status_beliefs
 from .data_loader import Scenario, load_scenario
 from .graph import PlanningGraph, PlanningParams, build_planning_graph
 from .hmm import compute_traffic_beliefs
 from .release import CITY_DIR, GeneratorSource
+from .reposition import RepositionConfig, Repositioner
 
 
 @dataclass
@@ -30,23 +31,38 @@ class PlanResult:
     graph: PlanningGraph
     assignments: List[Assignment]
     unhandled_incident_ids: List[str]
+    moves: Optional[List[Move]] = None  # reposition moves; None without repositioning
 
     def to_plan_json(self) -> list:
         """Serialise assignments into the required plan.json structure.
 
         Each entry: responder_id, incident_id, path (node ids), and time (the
         departure time). Ordered by departure time for readability.
+
+        A reposition move is a line with ``incident_id: null`` (its path ends
+        where the responder stopped). This departs from the Assignment 1
+        format, which only has responder-incident lines.
         """
-        ordered = sorted(self.assignments, key=lambda a: (a.start_time, a.incident_id))
-        return [
-            {
+        lines = [
+            ((a.start_time, 0, a.incident_id, ""), {
                 "responder_id": a.responder_id,
                 "incident_id": a.incident_id,
                 "path": a.path,
                 "time": _round(a.start_time),
-            }
-            for a in ordered
+            })
+            for a in self.assignments
         ]
+        lines += [
+            ((m.start_time, 1, "", m.responder_id), {
+                "responder_id": m.responder_id,
+                "incident_id": None,
+                "path": m.path,
+                "time": _round(m.start_time),
+            })
+            for m in self.moves or []
+        ]
+        # Stable sort: the members of one team keep their order.
+        return [line for _, line in sorted(lines, key=lambda kv: kv[0])]
 
 
 def _round(value: float) -> float:
@@ -70,24 +86,42 @@ def _build_graph(scenario: Scenario, params: PlanningParams) -> PlanningGraph:
     return build_planning_graph(scenario, status_beliefs, traffic_beliefs, params)
 
 
+def make_repositioner(graph: PlanningGraph, forecast_path: Optional[str],
+                      config: RepositionConfig = RepositionConfig()) -> Optional[Repositioner]:
+    """Load the saved forecast model and build the repositioner (None: baseline)."""
+    if forecast_path is None:
+        return None
+    from .forecast import station_regions  # numpy is only needed with a model
+    from .mlp import ForecastModel
+    return Repositioner(ForecastModel.load(forecast_path), station_regions(graph), config)
+
+
 def plan_scenario(
-    folder: str, params: PlanningParams = PlanningParams()
+    folder: str, params: PlanningParams = PlanningParams(),
+    forecast_path: Optional[str] = None, reposition: RepositionConfig = RepositionConfig(),
 ) -> PlanResult:
-    """Run the whole pipeline on a scenario folder (incidents.csv is replayed)."""
+    """Run the whole pipeline on a scenario folder (incidents.csv is replayed).
+
+    With ``forecast_path`` (a saved ForecastModel), idle responders are also
+    repositioned; without it, this is the baseline.
+    """
     scenario = load_scenario(folder)
     graph = _build_graph(scenario, params)
-    result: AllocationResult = run_simulation(scenario, graph)
+    repositioner = make_repositioner(graph, forecast_path, reposition)
+    result: AllocationResult = run_simulation(scenario, graph, repositioner=repositioner)
     return PlanResult(
         scenario=scenario,
         graph=graph,
         assignments=result.assignments,
         unhandled_incident_ids=result.unhandled_incident_ids,
+        moves=result.moves,
     )
 
 
 def plan_generated_day(
     seed: int, split: str = "training", day: int = 0, demand_scale: float = 1.0,
     params: PlanningParams = PlanningParams(),
+    forecast_path: Optional[str] = None, reposition: RepositionConfig = RepositionConfig(),
 ) -> PlanResult:
     """Run the pipeline on one generated day, released live by the generator.
 
@@ -99,7 +133,8 @@ def plan_generated_day(
     city = load_scenario(CITY_DIR, load_incidents=False)
     graph = _build_graph(city, params)
     source = GeneratorSource(seed, split, day, demand_scale)
-    result = run_simulation(city, graph, source=source)
+    repositioner = make_repositioner(graph, forecast_path, reposition)
+    result = run_simulation(city, graph, source=source, repositioner=repositioner)
     scenario = dataclasses.replace(
         city, name=f"seed{seed}-{split}-day{day}", incidents=result.released_incidents
     )
@@ -108,4 +143,5 @@ def plan_generated_day(
         graph=graph,
         assignments=result.assignments,
         unhandled_incident_ids=result.unhandled_incident_ids,
+        moves=result.moves,
     )

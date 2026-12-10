@@ -1,0 +1,96 @@
+{
+  "command": "python train_forecast.py --out models",
+  "generator_seed": 42,
+  "training_days": [
+    0,
+    79
+  ],
+  "holdout_days": [
+    80,
+    95
+  ],
+  "validation_days": [
+    0,
+    23
+  ],
+  "features": {
+    "windows_s": [
+      900,
+      1800,
+      3600
+    ],
+    "horizon_s": 3600,
+    "step_s": 300
+  },
+  "regions": [
+    "F1",
+    "F2",
+    "F3",
+    "H1",
+    "H2",
+    "H3",
+    "P1",
+    "P2",
+    "P3"
+  ],
+  "chosen": {
+    "hidden": 64,
+    "learning_rate": 0.01,
+    "momentum": 0.9,
+    "batch_size": 64,
+    "max_epochs": 300,
+    "patience": 20,
+    "seed": 0
+  },
+  "trials": [
+    {
+      "hidden": 16,
+      "best_epoch": 45,
+      "epochs_run": 65,
+      "train_mse": 10.394464063232165,
+      "holdout_mse": 11.058511223130091,
+      "seconds": 0.8
+    },
+    {
+      "hidden": 32,
+      "best_epoch": 44,
+      "epochs_run": 64,
+      "train_mse": 9.230567812338094,
+      "holdout_mse": 10.674096261719846,
+      "seconds": 2.16
+    },
+    {
+      "hidden": 64,
+      "best_epoch": 22,
+      "epochs_run": 42,
+      "train_mse": 8.655254058580896,
+      "holdout_mse": 10.35510680948046,
+      "seconds": 1.71
+    },
+    {
+      "hidden": 128,
+      "best_epoch": 17,
+      "epochs_run": 37,
+      "train_mse": 8.181194565012975,
+      "holdout_mse": 10.49130892576311,
+      "seconds": 2.14
+    }
+  ],
+  "validation_errors": {
+    "mlp": {
+      "mae": 2.2437146594503585,
+      "rmse": 3.1835336786504347,
+      "top_region_hit": 0.6501736111111112
+    },
+    "last_hour": {
+      "mae": 3.1924055786034935,
+      "rmse": 4.922276960782637,
+      "top_region_hit": 0.5601851851851852
+    },
+    "time_of_day_average": {
+      "mae": 2.8982952353395226,
+      "rmse": 4.1360349004946215,
+      "top_region_hit": 0.328125
+    }
+  }
+}

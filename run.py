@@ -2,10 +2,14 @@
 """Entry point: plan one scenario and write plan.json + statistics.txt.
 
 Usage:
-    python run.py <scenario_folder> [output_folder]
+    python run.py <scenario_folder> [output_folder] [--forecast models/forecast.npz]
 
 If ``output_folder`` is omitted the two output files are written to the current
 working directory. The plan is also validated and a short summary is printed.
+
+``--forecast`` turns on repositioning of idle responders by the learned demand
+forecast (Phase B). The model is trained for the generator's city, so this
+only works on generated days. Without it, the plan is the baseline.
 """
 
 from __future__ import annotations
@@ -20,6 +24,15 @@ from ers.validator import validate_plan
 
 
 def main(argv: list) -> int:
+    argv = list(argv)
+    forecast_path = None
+    if "--forecast" in argv:
+        i = argv.index("--forecast")
+        if i + 1 >= len(argv):
+            print("error: --forecast needs a model file")
+            return 2
+        forecast_path = argv[i + 1]
+        del argv[i:i + 2]
     if len(argv) < 2:
         print(__doc__)
         return 2
@@ -33,7 +46,7 @@ def main(argv: list) -> int:
     os.makedirs(output_folder, exist_ok=True)
 
     # 1. Plan: beliefs -> graph -> event-driven CSP allocation.
-    result = plan_scenario(scenario_folder)
+    result = plan_scenario(scenario_folder, forecast_path=forecast_path)
     plan = result.to_plan_json()
 
     # 2. Write plan.json.

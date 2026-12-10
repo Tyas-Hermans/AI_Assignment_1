@@ -4,6 +4,10 @@
 Example (the baseline on the 24 validation days):
     python evaluate.py --seed 42 --split validation --days 24 --out results/baseline_validation
 
+With repositioning by the learned forecast (Phase B):
+    python evaluate.py --seed 42 --split validation --days 24 --policy forecast \\
+        --model models/forecast.npz --out results/forecast_validation
+
 Every day is generated live by the supplied generator from (seed, split, day
 index), so the results can be reproduced from the seed alone; no scenario
 folders are needed. Each plan is also checked by the validator. Writes:
@@ -27,6 +31,7 @@ import time
 from typing import List
 
 from ers.planner import PlanResult, plan_generated_day
+from ers.reposition import RepositionConfig
 from ers.stats import compute_metrics, group_teams
 from ers.validator import validate_plan
 
@@ -99,6 +104,11 @@ def main(argv: List[str]) -> int:
     parser.add_argument("--days", type=int, required=True, help="number of days")
     parser.add_argument("--first-day", type=int, default=0, help="first zero-based day index")
     parser.add_argument("--demand-scale", type=float, default=1.0)
+    parser.add_argument("--policy", choices=("baseline", "forecast"), default="baseline")
+    parser.add_argument("--model", default="models/forecast.npz",
+                        help="saved forecast model (only with --policy forecast)")
+    parser.add_argument("--min-gain", type=float, default=RepositionConfig.min_gain)
+    parser.add_argument("--max-move", type=float, default=RepositionConfig.max_move)
     parser.add_argument("--out", required=True, help="output folder")
     args = parser.parse_args(argv[1:])
 
@@ -106,7 +116,11 @@ def main(argv: List[str]) -> int:
     day_rows, all_incident_rows = [], []
     for day in range(args.first_day, args.first_day + args.days):
         started = time.perf_counter()
-        result = plan_generated_day(args.seed, args.split, day, args.demand_scale)
+        result = plan_generated_day(
+            args.seed, args.split, day, args.demand_scale,
+            forecast_path=args.model if args.policy == "forecast" else None,
+            reposition=RepositionConfig(min_gain=args.min_gain, max_move=args.max_move),
+        )
         runtime = time.perf_counter() - started
         valid = validate_plan(result.scenario, result.to_plan_json()).valid
 

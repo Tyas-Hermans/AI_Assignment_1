@@ -985,3 +985,755 @@ closer team may have been busy, so this does not prove on time was impossible.
 
 **Phase A is complete.** Next is Phase B, the learning component: the RL vs DL
 decision from the start.
+
+---
+
+## Q24 — Phase B: DL with numpy
+
+> A for both options
+
+**Decisions taken by Tyas:**
+- Decision 1 = **A, DL**: a demand forecast per region, used to reposition idle
+  responders.
+- Decision 2 = **A**: an MLP written by hand in `numpy`.
+
+**Rules from the assignment that constrain the design** (Assignment2.pdf §2.2, §4):
+- Model inputs may only be released incidents and public information. "Generator
+  seeds, hidden demand patterns and future incident rows must not be used as model
+  inputs."
+- The incident stream does not react to the policy, so a forecast trained offline
+  on generated days stays valid when the policy changes.
+- The learned output must influence a meaningful decision.
+- Save the model, configuration and preprocessing.
+- Give commands and seeds for generation, training and frozen evaluation.
+
+**Honesty note:** while preparing the design, Claude read `generator/demand_process.py`
+to understand the data format and rules. The model must not encode its internal rules
+(time blocks, district order, skill families). It may only learn from released
+incidents, the clock and public city/roster data. Where a design choice happens to
+coincide with the generator (see design decision 1), that must be said in the report.
+
+**Facts checked:**
+- `numpy` is not installed in `.venv`.
+- `requirements.txt` says the runtime uses only the standard library, so that line
+  changes.
+- `plan.json` is required to contain only responder–incident assignments
+  (Assignment1.pdf §5.1).
+- The city has 150 nodes and 9 stations (3 hospitals, 3 fire stations, 3 police).
+  On a 3×2 coordinate grid there are exactly 25 nodes per cell.
+
+**Design decisions put to Tyas:** regions, forecast target, how a reposition move
+works, where moves are written (see the answer in the conversation).
+
+---
+
+## Q25 — Design decisions for the forecast and repositioning
+
+> 1B, 2A, 3B, 4B
+
+**Decisions taken by Tyas:**
+1. **1B, regions = station areas.** Every node belongs to the station (hospital, fire
+   or police) that reaches it fastest; this needs no generator knowledge.
+2. **2A, target = all incidents** per region in the next 60 minutes.
+3. **3B, moves can be interrupted.** A responder on a reposition trip can still be
+   dispatched, starting from the next node on its route. This means more simulator
+   and validator work (positions along a route).
+4. **4B, moves inside `plan.json`** with `incident_id: null`. Known consequence: this
+   departs from the required `plan.json` format (Assignment1.pdf §5.1). An external
+   checker that expects an incident id on every line could reject it. It must be
+   stated in the report and README.
+
+**Plan for Phase B:**
+- B1: data pipeline + reference forecasts (standard library);
+- B2: the MLP in numpy, plus a training script and the saved model;
+- B3: repositioning in the simulator and validator (3B, 4B);
+- B4: evaluation with `evaluate.py` (baseline vs forecast policy) on validation,
+  then frozen on evaluation.
+
+**B1 code (scratch copy):**
+- New `ers/forecast.py`:
+  - `station_regions(graph)`: Dijkstra from every station over the expected-travel-time
+    graph, in the direction station → node. Ties go to the smallest station id. It
+    raises an error for nodes no station reaches.
+  - `DayIndex`: sorted release times per region; `count` uses binary search over
+    (after, upto].
+  - `features(t)`: counts per region in (t−900, t], (t−1800, t], (t−3600, t], plus
+    t/12 h. With 9 regions that is 28 numbers.
+  - `target(t)`: counts per region in (t, t+3600].
+  - `samples()`: every 300 s, t = 0 … 42 900, so 144 samples per day.
+  - `generated_day` / `dataset`: offline training data from the generator by seed,
+    split and day.
+  - `last_hour_forecast` ("the last hour repeats", scaled up when t < 1 h);
+  - `TimeOfDayAverage` (the mean target per sample time over the training days);
+  - `forecast_errors`: MAE, RMSE, and the top-region hit rate (is the region
+    predicted busiest really one of the busiest?).
+- New `tests/test_forecast.py` (9 tests):
+  - regions follow travel time, not distance;
+  - the tie rule;
+  - unreachable nodes are an error;
+  - feature and target windows are half-open (by hand);
+  - no look-ahead on a real generated day (features from all incidents == features
+    from only the incidents released by t);
+  - samples every STEP;
+  - the scaling of the last-hour forecast;
+  - the time-of-day average by hand;
+  - the error metrics by hand.
+
+**Checks:**
+- 102 tests pass.
+- Mutations caught:
+  - features that look 1 s ahead;
+  - regions by straight-line distance;
+  - a target that double-counts the incident at t.
+
+**Measurements** (city with 9 station regions; 96 training days = 13 824 samples, 24
+validation days = 3 456 samples):
+- Region sizes: F1 22, F2 16, F3 30, H1 14, H2 19, H3 20, P1 12, P2 8, P3 9 nodes.
+- Mean target per region-hour (validation): 1.8 to 7.2 incidents.
+
+| Forecast (validation days) | MAE | RMSE | Top-region hit |
+|---|---|---|---|
+| Always 0 (sanity check) | 3.65 | 5.84 | 20.1% |
+| The last hour repeats | 3.19 | 4.92 | 56.0% |
+| Time-of-day average | 2.89 | 4.13 | 33.0% |
+
+Facts:
+- The time-of-day average is better at *how many* (lower MAE and RMSE).
+- The last hour is better at *where* (top region 56% vs 33%).
+- The MLP gets both kinds of input. To be useful it must beat both, especially on
+  the top-region hit rate, because the repositioning rule depends on that.
+
+---
+
+## Q26 — A CLAUDE.md for resuming
+
+> i have to go i will use claude --resume but can make a valid claude.md in case something fails
+
+**Answer.** `CLAUDE.md` was extended. The original working rules are unchanged; added:
+- the way of working (Tyas decides, code is validated first, Tyas commits, logging);
+- how to resume (read the end of this file, then `git status`);
+- the current status;
+- data and reproducibility commands, and the rule against oracle inputs.
+
+**Open step at this point:**
+- B1 (`ers/forecast.py` + `tests/test_forecast.py`, see Q25) is proposed and awaits
+  approval; it is **not in the repo**.
+- If the scratch copy is gone, rebuild it from Q25.
+
+---
+
+## Q27 — Add B1, start B2
+
+> yes add B1 to the codebase and start with B2
+
+**Answer.** The scratch copy had been wiped (new session), so B1 was rewritten into the
+repo from the reviewed text (Q25). To show it is the same code:
+- 102 tests pass;
+- the measurements are identical (region sizes; MAE 3.65 / 3.19 / 2.89; top-region
+  hit 20.1% / 56.0% / 33.0%);
+- the same 3 mutations are caught.
+
+`CLAUDE.md` status updated: B1 is in the repo, B2 is open.
+
+**B2 decisions put to Tyas:**
+1. **Loss.**
+   - A: mean squared error with a linear output (negative outputs clipped to 0 when
+     used).
+   - B: Poisson loss with an exp output (made for counts).
+2. **Network size.**
+   - A: one hidden layer, size chosen from 16/32/64 by hold-out error.
+   - B: a fixed two-layer network (64, 32).
+3. **Stopping and hold-out.**
+   - A: early stopping on a hold-out of the last 16 training days (train on 80), so
+     the 24 validation days stay untouched for the policy comparison.
+   - B: early stopping on the validation days.
+   - C: a fixed number of epochs.
+4. **Optimiser.**
+   - A: mini-batch SGD with momentum.
+   - B: Adam.
+
+---
+
+## Q28 — What MAE, RMSE and top-region hit mean
+
+> also what does the table with MAE and RMSE mean
+
+**Answer.** Every validation sample is one moment t (every 5 min, 24 days = 3 456
+moments). At each moment, the forecast gives 9 numbers (incidents expected per region
+in the next hour), and they are compared with the 9 true counts. That makes 31 104
+region-hours.
+- **MAE (mean absolute error)** = the average of |predicted − actual| over all
+  region-hours.
+  - The time-of-day average has MAE 2.89: per region, its next-hour forecast is on
+    average 2.9 incidents off.
+  - For "always 0" the MAE equals the average count itself (3.65 incidents per
+    region-hour). That gives the scale.
+- **RMSE (root mean squared error)** = √(average of (predicted − actual)²).
+  - Squaring makes large misses weigh more, so RMSE ≥ MAE always.
+  - A big gap between RMSE and MAE means some large misses, e.g. a storm hour.
+  - Training with MSE loss minimises exactly this measure (squared).
+- **Top-region hit** = at how many moments the region the forecast calls busiest
+  really was (one of) the busiest.
+  - Guessing at random gives about 1/9 ≈ 11%.
+  - Always naming the region with the most incidents on average gives 20.1% (the
+    "always 0" row: with all predictions equal, the tie rule picks the first region,
+    F1, which is the busiest on average).
+  - It matters most for repositioning, which acts on the *ranking* of regions, not
+    the exact counts.
+- Reading the table: the time-of-day average is best at *how many* (lowest MAE/RMSE);
+  the last hour is best at *where* (56% top region).
+
+---
+
+## Q29 — B2: the MLP in numpy
+
+> 1A, 2A, 3A, 4A
+
+(An earlier message holding only "é" looked accidental. It was not logged as a prompt.)
+
+**Decisions taken by Tyas:**
+- 1A: MSE loss, linear output.
+- 2A: one hidden layer, size chosen from 16/32/64 by hold-out error.
+- 3A: early stopping on hold-out training days 80–95; the network trains on days
+  0–79.
+- 4A: mini-batch SGD with momentum.
+
+**Environment:** `numpy` 2.5.5 was installed into `.venv` (Python 3.14.4).
+
+**Code (scratch copy):**
+- New `ers/mlp.py`:
+  - `MLP`:
+    - He initialisation;
+    - `forward`: z = XW1+b1, h = ReLU(z), p = hW2+b2;
+    - `loss` = mean((p−y)²);
+    - `backward`: the chain rule. dp = 2(p−y)/size, dW2 = hᵀdp, dh = dp·W2ᵀ,
+      dz = dh·[z>0], dW1 = Xᵀdz.
+  - `TrainConfig`: hidden 32, learning rate 0.01, momentum 0.9, batch 64, at most
+    300 epochs, patience 20, seed 0.
+  - `train_mlp`:
+    - b2 starts at the mean target;
+    - a new shuffle every epoch, then v = μv − η·g and w += v;
+    - after each epoch: the train and hold-out MSE;
+    - it keeps the best hold-out weights and stops after `patience` epochs without
+      improvement.
+  - `ForecastModel`:
+    - input standardisation from the training samples only (a constant feature
+      gets std 1);
+    - negative outputs are clipped to 0;
+    - `save`/`load` use one `.npz` (weights, mean, std, region order, info).
+- New `train_forecast.py`:
+  - CLI with `--seed 42 --train-days 80 --holdout-days 16 --validation-days 24
+    --hidden 16 32 64 --learning-rate 0.01 --init-seed 0 --out models`;
+  - trains each size and picks the lowest hold-out MSE;
+  - *reports* the validation errors of the MLP and both reference forecasts (they
+    choose nothing);
+  - writes `forecast.npz` + `config.json` (command, days, features, regions, chosen
+    config, all trials, validation errors).
+  - Fix found by a mutation: with no epoch better than the initial weights
+    (best_epoch 0), the first version crashed on `None`. It now measures the
+    returned network directly.
+- New `tests/test_mlp.py` (7 tests):
+  - backward == numerical gradient (central differences);
+  - it learns a linear function (hold-out MSE < 0.05);
+  - early stopping keeps the best weights and stops exactly `patience` epochs after
+    the best;
+  - same seed → same weights, other seed → different;
+  - the standardiser (constant column) and the clipping;
+  - save/load gives the same forecast;
+  - `train_forecast.py` end-to-end (tiny run, picks the lowest hold-out size).
+- Not decided yet / to propose:
+  - `requirements.txt` (numpy);
+  - committing `models/`.
+
+**Checks:**
+- 109 tests pass.
+- Mutations caught:
+  - backward without the ReLU mask;
+  - a gradient without the factor 2;
+  - keeping the last weights instead of the best;
+  - no clipping;
+  - the script picks the worst size;
+  - the momentum sign flipped.
+- Training twice gives identical weights.
+
+**Measurements** (full training, 15 s):
+- Learning-rate trial with hidden 32 (hold-out MSE): 0.001 → 11.18, 0.003 → 11.06,
+  **0.01 → 10.67**, 0.03 → 11.03. So 0.01 was chosen, on the hold-out only.
+- Hidden-size search (hold-out MSE, best epoch / epochs run): 16 → 11.06 (45/65),
+  32 → 10.67 (44/64), **64 → 10.36 (22/42)**.
+- Extra check: 128 → 10.49, 256 → 10.57 (best epoch 17/37). So 64 is a real optimum
+  on the hold-out, not the edge of the grid. 128 was slightly better on the
+  validation days (MAE 2.17, top 67.2%), but the validation days choose nothing (3A).
+
+| Validation days (24) | MAE | RMSE | Top-region hit |
+|---|---|---|---|
+| **MLP (hidden 64)** | **2.24** | **3.18** | **65.0%** |
+| The last hour repeats | 3.19 | 4.92 | 56.0% |
+| Time-of-day average (fit on days 0–79) | 2.90 | 4.14 | 32.8% |
+
+The time-of-day average differs slightly from Q25 (2.89 / 4.13 / 33.0%) because it is
+now fitted on the same 80 days as the MLP, not on all 96.
+
+---
+
+## Q30 — Add B2; start B3 (repositioning)
+
+> yes add B2, 1A, 2A, start B3
+
+**Decisions taken by Tyas:**
+- 1A: `requirements.txt` pins `numpy==2.5.5`.
+- 2A: the default hidden sizes are 16, 32, 64, 128.
+
+**Added to the repo:**
+- `ers/mlp.py`, `train_forecast.py` (default `--hidden 16 32 64 128`, docstring
+  updated) and `tests/test_mlp.py`;
+- `requirements.txt` (numpy pinned, comment updated);
+- `models/forecast.npz` + `models/config.json`, made with
+  `python train_forecast.py --out models`.
+
+**Result of that run:**
+- Hold-out MSE: 16 → 11.06, 32 → 10.67, **64 → 10.36**, 128 → 10.49, so 64 is chosen.
+- Validation: MLP MAE 2.24 / RMSE 3.18 / top 65.0%.
+- The weights are identical to the reviewed scratch run.
+- 109 tests pass.
+- Tyas commits `models/`.
+
+**B3 design put to Tyas:** see the answer (when to reposition, the rule, the maximum
+move length, the default in `run.py`). The mechanics that follow from the earlier
+decisions 1B/3B/4B are below.
+- **Standby point:** the station of the region (a region is a station area).
+- **Interruptible move (3B):**
+  - Between two nodes the responder counts as busy until it reaches the next node
+    (`free_at` = arrival at that node, `location` = that node). The existing wait
+    rule can therefore already let an incident wait for it.
+  - At every node of the move there is a decision moment, where it is free and can
+    be dispatched.
+  - If it is dispatched, the move line is cut at that node (the path actually
+    driven).
+  - So the validator only has to check a move like a job without on-scene work.
+- **`plan.json` (4B):** a move is a line with `"incident_id": null`.
+- **Validator** checks for moves:
+  - on duty at departure;
+  - the departure is ≥ the free time;
+  - the path starts at the current location;
+  - the roads exist and are not blocked.
+  - After the move, the responder is at the last node and free from the arrival
+    time.
+- **Statistics:** an extra line for moves; moves never count as an incident or a
+  team.
+- **Without a forecast model, the plan must stay byte-identical** (S1–S3 and the
+  baseline).
+
+---
+
+## Q31 — B3 decisions; first build and first results
+
+> 1A, 2A, 3A, 4A
+
+**Decisions taken by Tyas:**
+1. **1A:** reposition every 5 minutes (300 s).
+2. **2A:** the rule "most expected incidents per idle responder", with a minimum gain.
+3. **3A:** moves of at most 10 minutes of driving.
+4. **4A:** `run.py` is the baseline by default; `--forecast models/forecast.npz` turns
+   repositioning on.
+
+**Code (scratch copy, not yet in the repo, no B3 tests yet):**
+- New `ers/reposition.py`:
+  - `RepositionConfig(period=300, min_gain=1.0, max_move=600)`.
+  - `Repositioner.decide`:
+    - forecast = the model on `DayIndex(released).features(now)`;
+    - supply per region = idle responders located there + responders driving there;
+    - the idle responders are taken in id order;
+    - staying is worth demand/supply in its own region, moving to g is worth
+      demand[g]/(1+supply[g]);
+    - it moves to the best g if the gain ≥ min_gain, travel ≤ max_move and it
+      arrives before its shift ends;
+    - the supply is updated after each move.
+  - Safeguard (Claude's addition, flagged to Tyas): a responder with a skill that
+    an open incident needs is not moved.
+  - Checks that the model's regions equal the city's regions.
+- `ers/allocation.py`:
+  - a `Move` dataclass (path as driven, start, arrival, target, interrupted);
+  - `AllocationResult.moves` (None without a repositioner);
+  - `run_simulation(..., repositioner=None)`:
+    - reposition moments every `period` s;
+    - a move in progress keeps free_at = arrival at the next node and location =
+      that node;
+    - at each node, if the CSP dispatches the responder, the move is cut there
+      (`interrupted`); otherwise it drives on;
+    - the "no open incidents / no free responders → continue" shortcuts became
+      if-blocks, so moves still advance when no CSP runs.
+- `ers/planner.py`:
+  - `PlanResult.moves`;
+  - `to_plan_json` merges moves as `incident_id: null` lines, with a stable sort on
+    (time, 0/1, incident, responder);
+  - `make_repositioner`;
+  - `plan_scenario`/`plan_generated_day(..., forecast_path=None, reposition=...)`.
+- `ers/stats.py`:
+  - `reposition_moves` / `reposition_interrupted` / `reposition_drive_s` in
+    `compute_metrics` (0 for the baseline);
+  - a "Reposition moves" line in statistics.txt only when repositioning was used.
+- `ers/validator.py`:
+  - null lines are checked as moves (`_check_move`);
+  - teams and moves are processed in departure order.
+- `evaluate.py`: `--policy baseline|forecast --model --min-gain --max-move`.
+- `run.py`: `--forecast PATH`.
+
+**Checks:**
+- The 109 existing tests pass.
+- **The baseline is unchanged:**
+  - plan.json + statistics.txt are byte-identical for S1–S3 and generated days
+    Scenario97 and Scenario110;
+  - all committed columns of the 24 baseline days are identical;
+  - incidents.csv is byte-identical;
+  - days.csv only gains 3 reposition columns (0).
+
+**First results** (24 validation days; paired difference = forecast − baseline per day,
+in percentage points of deadlines met):
+
+| min_gain | Met % | Mean diff/day | SD diff | Days better | Crit % | High % | Med % | Low % | Unhandled | Response (s) | Moves/day | Extra driving (h/day) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| baseline | 55.58 | | | | 30.45 | 58.31 | 63.94 | 52.59 | 11.8 | 1785 | | |
+| 0.5 | 55.78 | +0.20 | 2.40 | 12 of 24 | 30.47 | 59.51 | 63.94 | 51.72 | 11.9 | 1805 | 107.1 | 10.5 |
+| 1.0 | 55.17 | −0.41 | 2.42 | 13 of 24 | 30.29 | 57.60 | 63.53 | 52.56 | 12.0 | 1809 | 85.5 | 8.5 |
+| 2 | 55.45 | −0.13 | 2.40 | 10 of 24 | 30.46 | 57.71 | 63.86 | 52.85 | 12.5 | 1792 | 60.2 | 5.9 |
+| 4 | 55.07 | −0.51 | 2.51 | 11 of 24 | 30.25 | 57.70 | 63.37 | 52.04 | 13.0 | 1791 | 32.3 | 3.2 |
+
+- With an SD of the daily difference of about 2.4, the standard error of the mean
+  over 24 days is about 2.4/√24 ≈ 0.5. **No setting differs from the baseline by
+  more than the noise.**
+- Planning time with repositioning: 3.6 s per day (min 1.9, max 6.4), against 1.1 s
+  for the baseline. More decision moments (every node of a move), but no A3
+  problem.
+
+**Diagnosis** (validation days 0–5, min_gain 1.0; a measurement script only):
+- About 5.3 idle responders per 5-minute moment; 32% of them are held back by the
+  safeguard.
+- 62% of the moves go to a region that really gets more incidents in the next hour
+  than the region of origin. **So the forecast points mostly in the right
+  direction.**
+- **But** the drive of the first job after a move is not shorter: median 357 s,
+  against 335 s over all jobs.
+- Without the safeguard: 56.87% met against 56.43% with it, and 57.14% for the
+  baseline on those 6 days. So the safeguard is not what blocks an effect.
+- A further diagnosis (does the next job land in the target region, and does it
+  need the moved responder's skills?) was killed (exit 137) when the session
+  restarted.
+
+---
+
+## Q32 — Keep going: rebuild B3, tests, diagnosis
+
+> keep going
+
+**Answer.** The session had restarted and the scratch copy was gone. B3 was rebuilt
+from the same code (Q31). To show it is the same code:
+- 109 tests pass;
+- S1–S3 and generated days 97/110 are byte-identical to the repo;
+- with min_gain 1.0 the results match exactly: 55.17% met, 85.5 moves per day,
+  3.56 s per day, all VALID.
+
+One harmless difference: the `evaluate.py` docstring example now shows a literal
+`\` at the line end.
+
+**Diagnosis, continued** (validation days 0–5, min_gain 1.0, completed moves):
+- After a move, the responder's next job is in the target region in only **25%** of
+  cases (120 of 471).
+- When it is, the drive is short: median **168 s**, against 435 s when it is
+  elsewhere and 335 s for all jobs.
+- Of the incidents in the target region in the next hour, on average only **23%**
+  need a skill the moved responder has.
+- **Conclusion (a measured fact, the interpretation is Tyas's):** the forecast
+  counts all incidents (decision 2A), so the rule moves responders to regions
+  where most of the coming incidents need skills they do not have.
+
+The roster has 3 public responder types: Ambulance, FireTruck and PoliceUnit, 10 each.
+Of the validation incidents:
+- 2 549 need a skill of all three types (via "First aid");
+- 2 216 need Ambulance or FireTruck;
+- 2 109 need only Ambulance;
+- 1 730 need only PoliceUnit;
+- 654 need only FireTruck;
+- 531 need FireTruck or PoliceUnit.
+
+**New `tests/test_reposition.py` (18 tests):**
+- *The rule, by hand* (two regions, 100 s apart, stub forecast):
+  - it moves to more demand;
+  - no move below min_gain;
+  - the supply is updated after each move;
+  - responders already driving there count;
+  - the max_move limit;
+  - the shift-end limit;
+  - the safeguard;
+  - a model trained for other regions is rejected.
+- *Simulation on a line graph* H1–A–B–P1 (10 s per road, a stub repositioner sends R
+  towards P1 at t=0):
+  - an uninterrupted move ends at the station at t=30;
+  - an incident at A released at t=15 (R is on A→B): the move is cut at B, R is
+    dispatched at t=20 from B back to A, and `plan.json` has the null line first;
+  - an incident at B released at t=5 (R is on H1→A): R departs only at A, at t=10.
+- *Generated validation day 0 with the forecast:*
+  - the plan is valid, has moves, both interrupted and complete, and the
+    statistics line;
+  - the validator catches a wrong start node of a move;
+  - it tracks the end node of a move (dropping a move breaks the next job);
+  - it rejects a move while off duty.
+- *Validation day 1 with spies:*
+  - the forecast only receives released incidents (144 decisions);
+  - "never idle while able" still holds with repositioning.
+- The baseline is unchanged: validation day 0 without a model equals the committed
+  `days.csv` row, and statistics.txt has no "Reposition" line.
+- `run.py` with and without `--forecast` on a generated folder: both VALID, and the
+  move line only appears with the forecast.
+
+**Checks:**
+- 127 tests pass.
+- Mutations caught (9 of 9):
+  - supply not updated;
+  - responders driving there not counted;
+  - the safeguard removed;
+  - the shift end ignored;
+  - a moving responder free during its whole first road (only caught after adding
+    the t=5 test);
+  - an interrupted move keeping its full path;
+  - the validator forgetting where a move ends;
+  - the validator skipping the on-duty check;
+  - the statistics always printing the move line.
+
+**Put to Tyas:**
+- approval of B3 (the mechanics);
+- a decision on the rule's skill blindness:
+  - A: keep it and report it;
+  - B: a forecast per region × responder type.
+
+
+---
+
+## Q33 — Resume after a session restart
+
+> resume--
+
+**Answer.** Read Q31–Q32 and `git status`. B1 and B2 are in the repo, not yet
+committed. B3 is still open. The scratch copy with B3 is gone again: no
+`ers/reposition.py` exists anywhere under the session temp folders. It has to be
+rebuilt from Q31–Q32 before Tyas can review it.
+
+**Put to Tyas (still open from Q32):**
+- the decision on the rule's skill blindness, A (keep it and report it) or B (a
+  forecast per region × responder type), recommendation A because of the deadline;
+- after that: rebuild B3 in a scratch copy, rerun the 127 tests and the
+  byte-identical baseline checks, show the code, and copy it into the repo only
+  after approval.
+
+---
+
+## Q34 — Skills: option A (keep the skill-blind rule and report it)
+
+> A
+
+**Decision.** A: the repositioning rule stays skill-blind (one forecast per
+region, decision 2A). The measured skill mismatch from Q32 goes into the report
+as an honest negative result and a "further improvement" (a forecast per
+region × responder type). Q33–Q35 were in a parallel session: its partial
+rebuild and the "undo" there are left aside, and none of it reached the repo.
+
+**Rebuild.** The B3 scratch copy was rebuilt by replaying the exact commands of
+Q32 from the session transcript, so the code is the code that was reviewed:
+- 127 tests pass (18 in `tests/test_reposition.py`);
+- all 9 mutations are caught again;
+- the baseline is byte-identical: `plan.json` and `statistics.txt` for S1–S3,
+  Scenario97 and Scenario110;
+- the forecast policy (min_gain 1.0) on the 24 validation days gives the same
+  figures as in Q31: 55.17% met, 85.5 moves per day, all plans valid;
+- runtime: 14.3 s per day in that run, but the machine was busy (load average
+  5.5). On a quiet machine it is again about 3 s per day.
+
+**Put to Tyas:**
+- approval to copy B3 into the repo (still open from Q32);
+- which `min_gain` to freeze for the final evaluation (B4).
+
+---
+
+## Q35 — Add B3; freeze min_gain 0.5; start B4 (evaluation)
+
+> yes add B3, A, start B4
+
+**Done.**
+- B3 copied from the rebuilt scratch copy into the repo (the 8 approved files:
+  `ers/reposition.py`, `tests/test_reposition.py`, and changes to
+  `ers/allocation.py`, `ers/planner.py`, `ers/stats.py`, `ers/validator.py`,
+  `evaluate.py`, `run.py`). The full suite passes in the repo: 127 tests.
+- Decision A: `min_gain = 0.5` is the setting frozen for the final evaluation. It
+  was the best of 0.5 / 1 / 2 / 4 on the 24 validation days (55.78% vs 55.58% for
+  the baseline), but within the noise (standard error about 0.5).
+
+**B4 plan** (from the assignment and `generator/README.md`: fit on training,
+select on validation, then run the baseline and the frozen model on the same
+held-out evaluation days, seed 73, 8 days):
+1. freeze min_gain 0.5;
+2. the forecast policy on the 24 validation days → `results/forecast_validation`;
+3. both policies on the 8 evaluation days → `results/baseline_evaluation`,
+   `results/forecast_evaluation`;
+4. a paired comparison per day.
+
+**Drafted in a scratch copy (not in the repo):** `compare.py` + 4 tests in
+`tests/test_compare.py`.
+- It reads two `days.csv` files and pairs them by (split, day); it refuses runs
+  on different days.
+- Per figure it gives the mean of each run, the mean difference
+  (second − first), its standard deviation, the standard error and the number of
+  days higher / lower / equal.
+- A figure only one run has is skipped. The committed baseline predates the
+  reposition columns.
+- On baseline vs min_gain 1.0 (validation) it reproduces Q31: −0.41, sd 2.42,
+  13 days higher.
+- All 8 mutations caught: reversed difference, unpaired sd, pairing by row
+  order, no day check, se with n−1, and missing column in either run. The last
+  two were caught only after adding the reverse case to the test.
+- Full suite in the scratch copy: 131 tests.
+
+**Put to Tyas:**
+1. how to freeze 0.5: change the default in `RepositionConfig` (A), or pass
+   `--min-gain 0.5` on the command line only (B);
+2. keep all four tuning runs in `results/` as evidence (A), or only the chosen
+   one (B);
+3. add `compare.py` (A), or compute the comparison by hand (B).
+
+---
+
+## Q36 — B4: freeze, add compare.py, run the evaluation
+
+> 1A, 2A, 3A, yes add compare.py
+
+**Code added to the repo** (built and tested in a scratch copy first):
+- `ers/reposition.py`: the default `min_gain` is now 0.5 (frozen), with a
+  comment saying why.
+- `tests/test_reposition.py`: the two rule tests that relied on the default now
+  name `min_gain=1.0` explicitly. A new test pins the frozen 0.5.
+- `compare.py` + `tests/test_compare.py` (Q35).
+- Full suite in the repo: 132 tests pass.
+
+**Runs**, one after another so the runtime figures are clean:
+- `results/tuning_validation/min_gain_{0.5,1,2,4}`, each against
+  `results/baseline_validation` in `comparison_min_gain_*.txt`.
+  - The results reproduce Q31 exactly: +0.20, −0.41, −0.13 and −0.51
+    percentage points; standard error ≈ 0.5.
+  - There is no separate `results/forecast_validation`: the frozen policy's
+    validation run is `tuning_validation/min_gain_0.5`.
+- `results/baseline_evaluation` and `results/forecast_evaluation`: seed 73, 8
+  evaluation days, same workload. All 16 plans are valid.
+- `results/comparison_evaluation.txt` (paired, forecast − baseline, 8 days):
+
+| figure | baseline | forecast | diff | sd | se | higher/lower/equal |
+|---|---|---|---|---|---|---|
+| pct_met | 52.70 | 53.14 | +0.44 | 1.95 | 0.69 | 5/2/1 |
+| pct_met Critical | 32.67 | 33.20 | +0.53 | 4.06 | 1.44 | 5/3/0 |
+| pct_met High | 53.95 | 54.98 | +1.03 | 4.16 | 1.47 | 3/3/2 |
+| pct_met Medium | 60.06 | 59.50 | −0.56 | 2.80 | 0.99 | 3/5/0 |
+| pct_met Low | 50.20 | 51.54 | +1.34 | 2.25 | 0.80 | 5/2/1 |
+| unhandled | 10.88 | 11.62 | +0.75 | 2.76 | 0.98 | 3/4/1 |
+| avg_response (s) | 2001.7 | 1964.2 | −37.4 | 95.0 | 33.6 | 3/5/0 |
+| overtime_total_s | 31853 | 30949 | −904 | 3715 | 1313 | 4/4/0 |
+| reposition moves | 0 | 97.5 | | | | (7.0 cut short by a dispatch) |
+| reposition driving (s) | 0 | 33228 | | | | (≈ 9.2 h per day) |
+| runtime (s/day) | 3.16 | 4.41 | +1.24 | | | |
+
+Facts only; the interpretation is for Tyas to write. Every difference is within
+about one standard error of 0. The extra driving is about 9.2 h per day.
+
+**Next (put to Tyas):** update `README.md` for Assignment 2. It still describes
+Assignment 1 only, and the assignment asks for commands and seeds to reproduce
+generation, training and the frozen evaluation.
+
+---
+
+## Q37 — Draft the README for Assignment 2
+
+> yes draft the README
+
+**Drafted in the scratch copy** (`README.md`; not in the repo yet). The
+Assignment 1 sections stay as they are. The changes:
+- intro: a link to `IMPLEMENTATION_NOTES2.md` and a short Assignment 2
+  paragraph;
+- requirements: numpy is needed only for the learning component, and the
+  baseline uses the standard library only (checked: only `ers/mlp.py` imports
+  numpy, and the planner imports it lazily);
+- running: the `--forecast` option and the null lines;
+- tests: `python -m pytest -q`, 132 tests;
+- a new **Assignment 2** part:
+  - what changed;
+  - the learning component (problem, inputs, model, training, the decision it
+    changes, interruptible moves);
+  - the format deviation, with a real move line from evaluation day 1;
+  - every reproduction command with its seed;
+  - what stays fixed during the evaluation;
+  - the results files;
+  - the test files;
+  - assumptions and limitations, including that repositioning is skill-blind.
+
+**Checks on the facts in the draft:**
+- the example move line is a real line from
+  `run.py data/Evaluation/Scenario1 ... --forecast`;
+- both `run.py` examples run and give VALID plans;
+- the test-file descriptions match the test names;
+- "the Assignment 1 scenarios give the same plans" matches the S1–S3
+  byte-identical checks of Phase A.
+- One fix made while checking: "no look-ahead" is tested in `test_release.py`,
+  not in `test_generated_day.py`.
+- No results interpretation in the README, only where the files are. The
+  conclusions belong to Tyas's report.
+
+**Put to Tyas:** approval to copy the README into the repo.
+
+---
+
+## Q38 — Add the README
+
+> yes add the README
+
+**Done.** The reviewed draft (Q37) was copied over `README.md`. With that,
+Phases A–C (code, evaluation, documentation) are complete and approved.
+
+**Left for Tyas:**
+- the report (Phase D): sections 1–3 are Tyas's own work. Claude only helps with
+  structure and polishing, and with the LLM-disclosure page (the prompts are in
+  the "LLM usage" section of `Report2.md`);
+- the GitHub link, prominently in the report;
+- committing.
+
+---
+
+## Q39 — Is everything else in the plan done?
+
+> is for the rest everything done in the plan
+
+**Answer.** Checked against the plan of Q1.
+
+**Done:**
+- Step 0: the `assignment1` tag, `generator/`, and `data/` in `.gitignore`.
+- A1–A8 and the baseline.
+- B1–B4.
+- Phase C: `train_forecast.py`, `evaluate.py`, `compare.py`, `models/`, the
+  frozen evaluation on seed 73, and paired comparisons.
+- The README.
+
+**Changed on purpose by Tyas's decisions**, to explain in the report:
+- A3: the CSP was planned with limits (k teams, N incidents) but stayed
+  exhaustive (decision B, Q12). It is fast enough at this workload.
+- The forecast target: the plan said 30 minutes split by skill group. The
+  decision was 60 minutes, all incidents (2A, Q25).
+- The move rule: the plan said "most predicted demand for its skills". It became
+  skill-blind (follows from 2A, kept with decision A in Q34).
+
+**Not done (missed until now):** the control from the Q1 plan, "repositioning
+with a non-learned predictor". Without it, the report cannot separate the effect
+of *learning* from the effect of *repositioning at all*.
+- It is cheap: `last_hour_forecast` (B1) takes the same 28 inputs, so it plugs
+  into `Repositioner` without changes.
+- It needs a small code change: a `--policy last-hour` option in `evaluate.py`
+  and in `ers/planner.py`, plus a test.
+
+**Still open:** the report (Tyas).
+
+**Put to Tyas:** do the control (A) or leave it out and name it as a limitation
+(B).

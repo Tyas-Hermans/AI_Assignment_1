@@ -65,6 +65,15 @@ time is still possible, otherwise serve late.**
   the best free team is dispatched immediately; waiting would only make the
   arrival later.
 
+Repositioning (Phase B, only when a ``repositioner`` is given): every
+``period`` seconds, idle responders may be sent to the station of a region
+where the demand forecast expects more incidents (see ``ers.reposition``).
+A move can be interrupted, but only at a node: while driving between two
+nodes the responder counts as busy until the next node (``free_at`` = its
+arrival there, ``location`` = that node), so the wait rule can already count
+on it. At every node it is free and the CSP may dispatch it from there; the
+move is then cut at that node. Otherwise it drives on to the next node.
+
 This uses only what is known at time ``now`` (current busy times and
 locations), so the no-look-ahead rule still holds. An incident is never left
 open while a team that could serve it stays idle (serving more priority weight
@@ -138,6 +147,23 @@ class AllocationResult:
     assignments: List[Assignment]
     unhandled_incident_ids: List[str]
     released_incidents: List[Incident]  # every incident released, in release order
+    moves: Optional[List["Move"]] = None  # None when no repositioner was used
+
+
+@dataclass(frozen=True)
+class Move:
+    """A reposition trip, as actually driven.
+
+    ``path`` ends where the responder stopped: the standby station, or the
+    node where a dispatch interrupted the move (``interrupted`` is then True).
+    """
+
+    responder_id: str
+    path: List[str]
+    start_time: float
+    arrival_time: float
+    target_region: str
+    interrupted: bool
 
 
 # One way to serve an incident at a decision moment: a team with one route per
@@ -421,7 +447,8 @@ def busy_team_can_be_on_time(
 
 
 def run_simulation(
-    scenario: Scenario, graph: PlanningGraph, source=None, day_length: float = DAY_LENGTH
+    scenario: Scenario, graph: PlanningGraph, source=None, day_length: float = DAY_LENGTH,
+    repositioner=None,
 ) -> AllocationResult:
     """Event-driven allocation over the whole incident stream.
 
@@ -430,6 +457,9 @@ def run_simulation(
     replayed; ``scenario.incidents`` is then only used to build that replay,
     never read by the loop. The source is asked every whole second up to
     ``day_length``; after that the simulation only finishes the jobs it has.
+
+    With a ``repositioner`` (Phase B), idle responders may also be moved; see
+    the module docstring. Without one, nothing about the plan changes.
     """
     responders_by_id = {r.id: r for r in scenario.responders}
     if source is None:
@@ -457,6 +487,22 @@ def run_simulation(
 
     for r in scenario.responders:
         push_time(r.free_at)
+
+    # Reposition moves in progress: responder id -> (path, node times, index of
+    # the node it is driving to or standing at, target region).
+    moving: Dict[str, list] = {}
+    moves: List[Move] = []
+    reposition_times = set()
+    if repositioner is not None:
+        t = 0.0
+        while t < day_length:
+            reposition_times.add(t)
+            push_time(t)
+            t += repositioner.config.period
+
+    def finish_move(rid: str, interrupted: bool) -> None:
+        path, times, idx, target = moving.pop(rid)
+        moves.append(Move(rid, path[: idx + 1], times[0], times[idx], target, interrupted))
 
     # Every shift start is a decision moment: responders come on duty then.
     shift_starts: Dict[float, List[str]] = {}
@@ -498,60 +544,95 @@ def run_simulation(
         open_incidents = [
             inc for inc in released.values() if inc.id not in assigned_incident_ids
         ]
-        if not open_incidents:
-            continue
-
         # Free (no job) and on duty (in a shift) are checked separately.
         free_responder_ids = [
             rid
             for rid, t in free_at.items()
             if t <= now and responders_by_id[rid].on_duty(now)
         ]
-        if not free_responder_ids:
-            continue
 
-        # Incidents that should wait: a team with a busy member can still be
-        # on time. Waiting is safe because every busy responder's free-up time
-        # is already a decision moment, so the incident will be reconsidered then.
-        waiting_ids = frozenset(
-            inc.id
-            for inc in open_incidents
-            if busy_team_can_be_on_time(
-                inc, free_at, locations, responders_by_id, now, routes
-            )
-        )
-
-        choice = solve_event_csp(
-            open_incidents, free_responder_ids, locations, responders_by_id, now,
-            routes, waiting_ids,
-        )
-
-        for iid, cand in choice.items():
-            incident = released[iid]
-            # The work starts once the whole team is on scene; every member is
-            # occupied until it is done and then stays at the incident.
-            finish = cand.arrival_time + incident.time_required
-            for rid, path, travel in zip(cand.responder_ids, cand.paths, cand.travel_times):
-                assignments.append(
-                    Assignment(
-                        responder_id=rid,
-                        incident_id=iid,
-                        path=path,
-                        start_time=now,
-                        travel_time=travel,
-                        arrival_time=now + travel,
-                        team_arrival_time=cand.arrival_time,
-                        deadline=incident.deadline,
-                    )
+        dispatched: set = set()
+        if open_incidents and free_responder_ids:
+            # Incidents that should wait: a team with a busy member can still be
+            # on time. Waiting is safe because every busy responder's free-up time
+            # is already a decision moment, so the incident will be reconsidered then.
+            waiting_ids = frozenset(
+                inc.id
+                for inc in open_incidents
+                if busy_team_can_be_on_time(
+                    inc, free_at, locations, responders_by_id, now, routes
                 )
-                free_at[rid] = finish
-                locations[rid] = incident.location
-            assigned_incident_ids.add(iid)
-            push_time(finish)  # the team may take other incidents after finishing
+            )
+
+            choice = solve_event_csp(
+                open_incidents, free_responder_ids, locations, responders_by_id, now,
+                routes, waiting_ids,
+            )
+
+            for iid, cand in choice.items():
+                incident = released[iid]
+                # The work starts once the whole team is on scene; every member is
+                # occupied until it is done and then stays at the incident.
+                finish = cand.arrival_time + incident.time_required
+                for rid, path, travel in zip(cand.responder_ids, cand.paths, cand.travel_times):
+                    if rid in moving:
+                        finish_move(rid, interrupted=True)  # dispatched from this node
+                    assignments.append(
+                        Assignment(
+                            responder_id=rid,
+                            incident_id=iid,
+                            path=path,
+                            start_time=now,
+                            travel_time=travel,
+                            arrival_time=now + travel,
+                            team_arrival_time=cand.arrival_time,
+                            deadline=incident.deadline,
+                        )
+                    )
+                    free_at[rid] = finish
+                    locations[rid] = incident.location
+                    dispatched.add(rid)
+                assigned_incident_ids.add(iid)
+                push_time(finish)  # the team may take other incidents after finishing
+
+        # Moving responders standing at a node and not dispatched drive on.
+        for rid in sorted(moving):
+            path, times, idx, target = moving[rid]
+            if free_at[rid] > now:
+                continue  # still between two nodes
+            if idx == len(path) - 1:
+                finish_move(rid, interrupted=False)  # arrived at the standby station
+            else:
+                moving[rid][2] = idx + 1
+                locations[rid] = path[idx + 1]
+                free_at[rid] = times[idx + 1]
+                push_time(times[idx + 1])
+
+        if now in reposition_times:
+            idle_ids = [
+                rid for rid in free_responder_ids if rid not in dispatched and rid not in moving
+            ]
+            open_now = [inc for inc in open_incidents if inc.id not in assigned_incident_ids]
+            heading_to = {rid: state[3] for rid, state in moving.items()}
+            decided = repositioner.decide(
+                now, released.values(), idle_ids, heading_to, locations,
+                responders_by_id, open_now, routes,
+            )
+            for rid, (path, target) in sorted(decided.items()):
+                times = [now]
+                elapsed = 0.0
+                for u, v in zip(path, path[1:]):
+                    elapsed += graph.costs[(u, v)]
+                    times.append(now + elapsed)
+                moving[rid] = [path, times, 1, target]
+                locations[rid] = path[1]
+                free_at[rid] = times[1]
+                push_time(times[1])
 
     unhandled = [iid for iid in released if iid not in assigned_incident_ids]
     return AllocationResult(
         assignments=assignments,
         unhandled_incident_ids=unhandled,
         released_incidents=list(released.values()),
+        moves=moves if repositioner is not None else None,
     )
