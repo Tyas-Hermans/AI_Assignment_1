@@ -986,6 +986,38 @@ closer team may have been busy, so this does not prove on time was impossible.
 **Phase A is complete.** Next is Phase B, the learning component: the RL vs DL
 decision from the start.
 
+**Put to Tyas** (restored from the session transcript; it was missing here):
+
+*Decision 1: RL or DL?*
+- **A: DL, a demand forecast plus repositioning.**
+  - An MLP predicts per district how many incidents come in the next hour, from
+    what has been seen so far today (counts in recent windows) and the hour.
+  - Idle responders are sent ahead to where most incidents are expected.
+  - It is trained supervised on the 96 training days.
+  - Why it fits: late Critical incidents are mostly late because of the drive,
+    and being closer beforehand attacks that. The busy area moves every day, so
+    a forecast from today's calls has something real to learn.
+  - Downsides: repositioning has to be added to the simulator and the validator
+    (a new kind of plan line). A good forecast does not automatically give a
+    better plan, so that has to be measured.
+- **B: RL, learning a decision in the dispatcher.**
+  - For example, when to wait instead of serving late, or where an idle
+    responder goes. It is trained in the simulator with a reward of
+    priority-weighted deadlines met.
+  - Upside: it optimises the goal directly.
+  - Downsides:
+    - the reward comes late and is noisy;
+    - it needs thousands of simulated days (hours per experiment);
+    - it is less stable and harder to explain;
+    - if it changes the dispatch rules, the A3 risk returns.
+- Recommendation: A.
+
+*Decision 2: how is the network or policy built?*
+- **A: by hand in `numpy`.** One small dependency, forward and backward pass
+  written and explainable, but more code to test.
+- **B: a library** (`scikit-learn` `MLPRegressor` or PyTorch). Less code and
+  proven training, but a bigger dependency and more of a black box.
+
 ---
 
 ## Q24 — Phase B: DL with numpy
@@ -1022,8 +1054,49 @@ coincide with the generator (see design decision 1), that must be said in the re
 - The city has 150 nodes and 9 stations (3 hospitals, 3 fire stations, 3 police).
   On a 3×2 coordinate grid there are exactly 25 nodes per cell.
 
-**Design decisions put to Tyas:** regions, forecast target, how a reposition move
-works, where moves are written (see the answer in the conversation).
+**Proposed design** (restored from the session transcript; later refined, see
+Q25–Q31):
+- **Pipeline:** released incidents so far → features → MLP → expected incidents
+  per region in the next hour → reposition rule → the idle responder drives to
+  the standby node of the chosen region.
+- **Input:** per region, the counts in the last 15, 30 and 60 minutes, plus the
+  time of day.
+- **Output:** per region, the expected number of incidents in the next 60
+  minutes.
+- **Network:** one hidden ReLU layer, MSE loss, mini-batch gradient descent with
+  a fixed seed.
+- **Data:** train on the 96 training days, one sample every 5 minutes. Early
+  stopping was first planned on the validation days; Q29 later moved it to
+  hold-out training days 80–95. The evaluation days stay frozen.
+- **Honesty check:** the MLP must beat "the last hour repeats" and "the average
+  per hour from the training days".
+- **Saved:** `models/forecast.npz` and `models/config.json`.
+- **Evaluated** with `evaluate.py --policy baseline|forecast`.
+
+**Design decisions put to Tyas:**
+1. **Regions.**
+   - A: a 3×2 grid on the node coordinates (6 regions, 25 nodes each). Enough
+     data per region, but it is exactly the generator's internal district
+     layout, known only from reading its code.
+   - B: station areas (9 regions, each node to its fastest station). Defensible
+     without generator knowledge, but the areas differ in size and the targets
+     are noisier.
+2. **Target.**
+   - A: all incidents per region (the most data).
+   - B: only Critical + High (aimed at the drive problem, but about 40% of the
+     data, so noisier).
+3. **Reposition move.**
+   - A: not interruptible; the responder is free on arrival. Simple, but a
+     moving responder cannot be dispatched.
+   - B: interruptible; it can be dispatched from the next node on its route.
+     More realistic, but more simulator and validator code.
+4. **Where moves are written.**
+   - A: a separate `repositions.json`, which keeps `plan.json` in the required
+     format.
+   - B: inside `plan.json` with `incident_id: null`. One file, but it breaks the
+     required format.
+
+Recommendations: 1B, 2A, 3A, 4A.
 
 ---
 
@@ -1298,9 +1371,33 @@ now fitted on the same 80 days as the MLP, not on all 96.
 - 109 tests pass.
 - Tyas commits `models/`.
 
-**B3 design put to Tyas:** see the answer (when to reposition, the rule, the maximum
-move length, the default in `run.py`). The mechanics that follow from the earlier
-decisions 1B/3B/4B are below.
+**B3 design put to Tyas.** Four decisions (restored from the session transcript;
+they were missing here):
+1. **When to reposition.**
+   - A: every 5 minutes (the forecast's step), for all idle responders. It reacts
+     when the forecast changes, but gives more moves and more decision moments.
+   - B: only when a responder becomes idle (after a job or at a shift start). Few
+     moves, but an idle responder does not react to a changed forecast.
+2. **The rule.**
+   - A: "the most expected incidents per idle responder": per region, predicted
+     demand ÷ (1 + idle responders there or on their way). Responders are placed
+     one at a time, and only if the gain over their current region is at least a
+     minimum gain. It accounts for helpers already there, but adds a parameter.
+   - B: "the busiest region": every idle responder goes to the region with the
+     highest predicted demand. Very simple, but everyone ends up in the same place.
+3. **Maximum move length.**
+   - A: at most 10 minutes of driving.
+   - B: no limit (moves can be interrupted anyway), but a responder far from home
+     is less flexible.
+4. **Default in `run.py`.**
+   - A: the baseline, with `--forecast models/forecast.npz` turning repositioning
+     on. S1–S3 and all existing tests stay unchanged.
+   - B: repositioning by default. Then S1–S3 output changes.
+
+Recommendations: 1A, 2A, 3A, 4A. The parameters (minimum gain, 10 min) are tuned
+on the validation days only and then frozen.
+
+The mechanics that follow from the earlier decisions 1B/3B/4B are below.
 - **Standby point:** the station of the region (a region is a station area).
 - **Interruptible move (3B):**
   - Between two nodes the responder counts as busy until it reaches the next node
@@ -1805,3 +1902,447 @@ Every difference is within about one standard error.
   `comparison_network_vs_lasthour_*`).
 
 All of the Q1 plan is now done except the report (Phase D, Tyas).
+
+---
+
+## Q42 — Help with the structure of the report
+
+> help me with the structure of the report
+
+**Answer.** Proposed a heading structure only: no content, observations or
+conclusions, because the assignment (§7.2) requires Tyas to write those.
+- It follows §5 (three required parts, 4 content pages, plus 1 page of LLM
+  disclosure).
+- The page budget follows the grading points: part 1 about 1 page (adaptations,
+  4 points), part 2 about 2¼ pages (learning 6 + evaluation 4), part 3 about
+  ¾ page (improvements, 4).
+- For each section it gives the questions the rubric asks and where the facts
+  are (Q numbers, `results/`, `models/config.json`).
+
+**Put to Tyas:**
+- whether to put the empty headings into `Report2.md`;
+- the full prompt log (44 prompts) will not fit on the one extra disclosure
+  page. Keep it in the report as an appendix (A), or move it to a separate file
+  in the repo and keep only the first substantive prompt plus a link in the
+  report (B).
+
+---
+
+## Q43 — Add the headings; keep the prompt log in the report (A)
+
+> yes add the headings, A
+
+**Done in `Report2.md`:**
+- the headings 1.1–1.6, 2.1–2.8 and 3, with only invisible HTML comments that
+  give the page budget and the source (Q numbers, files);
+- Tyas's own text was kept word for word: the sentence in 1.1, and "How I used
+  it" / "How I checked its output";
+- the disclosure got a line pointing to Prompt 1 in the appendix;
+- decision A: the prompt log stays in the report, after a page break, as
+  "Appendix — LLM prompts (in order)", which was "### Prompts (in order)"
+  before. New prompts keep being added at the end of it.
+
+---
+
+## Q44 — Check section 1 of the report
+
+> can you check my section 1 and what would you add in some parts
+
+**Answer.** Every claim in Tyas's section 1 was checked against the notes and
+the code. Nothing in `Report2.md` was changed: the corrections and suggestions
+are given back for Tyas to write.
+
+**Correct:**
+- 1.1;
+- 1.2 decisions 1–3;
+- 1.3 decision 3 (roughly);
+- the roster facts (Q12);
+- the training-day figures. Rerun with the current code, they are still exactly
+  49.3%, 20.6 / 54.8 / 60.6 / 39.7%, 2391.9 s, 53 of 452 jobs. They are for
+  day **0** (folder Scenario1), not "day 1".
+
+**Not correct:**
+- 1.3.1: MAX_OVERTIME was not "decided by AI". Tyas chose the median rule; it
+  was measured over all 96 training days (39 073 jobs): 1362 s = 22.7 min. The
+  23 min was the earlier one-day figure.
+- 1.3.2: responders do not drive back. At the start of the next shift the
+  location is reset to the station (an assumption; the 2 h gap between shifts
+  makes it plausible).
+- 1.4: Assignment 1 did not decide every minute. It was event-driven, and every
+  incident timestamp was put in the event list up front, which is structural
+  look-ahead. The 60 s ticks were option A of the clock decision; the choice was
+  B (poll every second, decide only when something changes). "So more deadlines
+  can be met" was not measured.
+- 1.2.4 is phrased as "picked before". In fact the incident *waits* for that
+  team, and nothing is reserved.
+
+**Suggested additions:**
+- 1.2: minimal teams and why, the tie-breaker, the data motivation (about 40%
+  need two skills; Medical emergency;Rescue only R5/R10), and the risk of
+  waiting;
+- 1.3: on duty at departure, the limit applies to every member, overtime is not
+  a validator error, and the roster facts move here;
+- 1.4: no look-ahead, the identical live/CSV plans, and "unhandled" = released
+  but never served;
+- 1.5: the validator checks, the statistics, the exhaustive CSP and its runtime.
+  The training-day figures fit better in 2.6/2.7, with the 24-day baseline as the
+  reference;
+- 1.6: a component table.
+- Language: capitals, and typos ("deadlinen", "reponders", "repsonder", "where"
+  → "were", "to much", "chance" → "change").
+
+---
+
+## Q45 — Apply the remaining section 1 changes
+
+> can you make the changes that aren't yet implemented
+
+**Done in `Report2.md`.** Corrections, language and moves only, keeping Tyas's
+wording where it was right:
+- language throughout: capitals, typos, grammar;
+- 1.2: decision 4 and the sentence on the risk of waiting rewritten so that
+  they say what the code does;
+- 1.3:
+  - the roster facts moved here from 1.5;
+  - decision 1: 22.7 min used consistently (there was a "23 min"), and "on duty
+    when the job starts" added;
+  - decision 2 corrected: the location is reset, nobody drives back;
+- 1.4: "generate" → "generator", and the three things that trigger a decision
+  named;
+- the training-day figures moved from 1.5 to 2.7, with "day 1" corrected to
+  "training day 0 (folder Scenario1)";
+- LLM page: "chance" → "change".
+
+**Not written by Claude** (CLAUDE.md: sections 1–3 are Tyas's own text). The
+missing content was left as invisible `<!-- TODO (you) ... -->` comments that
+list the facts:
+- 1.3: overtime is not a validator error;
+- 1.4: look-ahead in A1, the two sources, what "unhandled" means;
+- 1.5: validator, statistics, the CSP;
+- 1.6: the component table;
+- 2.7: the one-day caveat.
+
+---
+
+## Q46 — A part missing between Q23 and Q24
+
+> in the implentation notes2 it looks like there is a part missing between Q23 and Q24
+
+**Answer.** Correct. Two "put to Tyas" blocks were never logged, and a third
+one in Q30. All three were restored from the session transcript:
+- at the end of Q23, the RL vs DL choice and the numpy vs library choice (the
+  options behind "A for both options" in Q24);
+- in Q24, the proposed design and the four design decisions with their options
+  (the options behind "1B, 2A, 3B, 4B" in Q25). It had only said "see the answer
+  in the conversation".
+- the same gap in Q30: the four B3 decisions (when to reposition, the rule, the
+  maximum move length, the default in `run.py`), the options behind "1A, 2A,
+  3A, 4A" in Q31.
+
+Where the first design was changed later (early stopping on hold-out training
+days instead of the validation days), the restored text says so.
+
+---
+
+## Q47 — The steps for section 2 again
+
+> can you give the steps for the second part again
+
+**Answer.** The structure of report section 2 (2.1–2.8) again. For each
+subsection: the questions the rubric asks, and the verified facts with their
+source (Q numbers, `models/config.json`, `results/`). The text is Tyas's to
+write; nothing was changed in `Report2.md`.
+
+---
+
+## Q48 — A baseline table in 1.7
+
+> can you also add a table in 1.7 with the baseline data we have
+
+**Done.** Added section 1.7 "Baseline" to `Report2.md`: one table with the mean ±
+standard deviation per day of the baseline on the validation days (seed 42, 24
+days) and the evaluation days (seed 73, 8 days). The figures are copied from the
+two `summary.txt` files and rounded. No interpretation was added.
+
+---
+
+## Q49 — The other two baseline tables
+
+> also add the other 2 tables
+
+**Done.** Added the two analysis tables of Q23 to section 1.7 of `Report2.md`:
+- the per-priority medians (slack, queue wait, drive, response) of the handled
+  incidents;
+- "why late", with the definitions of slack and drive.
+
+Both are from `results/baseline_validation/incidents.csv` (24 validation days).
+They were recomputed from that file before adding them, and they match.
+
+---
+
+
+---
+
+## Q50 — Check section 2 of the report
+
+> can you check part 2
+
+**Answer.** Section 2.1–2.7 was checked against the results files and the code.
+All figures and claims are correct. Three wording fixes were made:
+- 2.4: the top-region hit is not an error measure. The text now says "the lowest
+  MAE and RMSE and the highest top-region hit";
+- 2.7: the control row stood in the tuning table as if it had been tuned. It is
+  now labelled "Control (frozen settings)", with a note that it was run after the
+  freeze;
+- 2.6: "pairing removes the variation between days" was too strong. It now says
+  it removes what affects every policy alike, with figures: sd 4.1 between days
+  against about 2.4 for the per-day differences.
+
+**Still open:** 2.8 and 3 are only TODO notes. They are 8 of the 20 grading
+points (evaluation/interpretation 4, improvements 4) and are Tyas's own writing.
+Section 2 is long for the 4-page limit.
+
+---
+
+## Q51 — Check 2.8 and add what is needed
+
+> can you check 2.8 and make changes if you think extra things are needed
+
+**Answer.** Tyas's draft of 2.8 was checked against the results and the
+diagnosis (Q31–Q32), then corrected and completed.
+
+**Corrected:**
+- "learning doesn't add anything on top of repositioning" contradicted the
+  "unclear" that followed it. Network − control is +0.47 (se 0.62), so it is now
+  "it is unclear whether learning adds anything";
+- "0.5 was best because the others lose value": all four settings were within
+  about one standard error, so the text now says the choice may partly be luck;
+- "the Critical and High deadlines met go up": +0.53 (se 1.44) and +1.03
+  (se 1.47) are within noise. Medium (−0.56) and unhandled (+0.75) are now
+  mentioned as well;
+- "baseline didn't change much": the result changed, not the baseline;
+- spelling.
+
+**Added (measured facts only):**
+- the skill fit of 23%, linked to decision 2A;
+- the safeguard check;
+- the driving hours;
+- that the diagnosis used min_gain 1.0;
+- a list of limitations.
+
+Tyas's own conclusions were kept. No new conclusions were added beyond what the
+measurements state.
+
+---
+
+## Q52 — Why the diagnosis used min_gain 1.0
+
+> why is the diagnosis done with a minimum gain of 1.0 and not the frozen 0.5
+
+**Answer.** It is a matter of order. The diagnosis (Q31–Q32) was run during B3,
+when 1.0 was still the default of `RepositionConfig`. It was run to find out why
+repositioning showed no effect at all. The tuning sweep and the freeze at 0.5
+came later (Q35–Q36), and the diagnosis was not rerun after that.
+- What min_gain changes: how many moves are made (0.5 gives about 107 per day,
+  1.0 gives 85.5), not where a responder goes. The skill blindness is the same
+  at both settings.
+- The exact percentages (62% / 25% / 23%, 168 s) are only measured at 1.0.
+- The diagnosis scripts used the default config, which is now 0.5, so they can
+  be rerun unchanged in a scratch copy. This is a measurement only; no code goes
+  into the repo.
+
+**Put to Tyas:** rerun the diagnosis at 0.5 and update 2.8 (A), or keep 1.0 and
+leave it as a limitation (B).
+
+---
+
+## Q53 — Rerun the diagnosis at 0.5
+
+> A, rerun the diagnosis at 0.5
+
+**Done.** The two diagnosis scripts of Q31–Q32 were rerun unchanged (from the
+session transcript) against the current code, whose default is the frozen
+min_gain 0.5. This was a measurement only; nothing was written to the repo.
+- Check: the script gives 56.74% met and 664 moves on validation days 0–5,
+  exactly the official `results/tuning_validation/min_gain_0.5` run.
+
+| Measure (validation days 0–5) | min_gain 1.0 (Q31–Q32) | min_gain 0.5 (now) |
+|---|---|---|
+| Moves to a region that really gets more incidents | 62% | 58% |
+| Next job in the target region | 25% | 24% (140 of 590) |
+| Drive of that job: in target / elsewhere / all jobs (median) | 168 / 435 / 335 s | 174 / 404 / 341 s |
+| Next-hour target-region incidents with a matching skill | 23% | 26% |
+| Deadlines met: with safeguard / without / baseline | 56.43 / 56.87 / 57.14% | 56.74 / 57.15 / 57.14% |
+| Idle responders per tick; blocked by the safeguard | 5.3; 32% | 5.05; 32% |
+
+The picture is the same at both settings. 2.8 now uses the 0.5 figures, and the
+limitation "the diagnosis was done with 1.0" was removed.
+
+---
+
+## Q54 — Is the whole report updated to the 0.5 diagnosis?
+
+> is everything in the report changed with the new 0.5 data
+
+**Answer.** Yes. The report body (everything before the prompt appendix) was
+searched for every old diagnosis figure (62%, 25%, 23%, 168 / 335 / 435 s,
+56.87%, 56.43%, "1.0"). None is left. The remaining hits are correct and are
+not diagnosis figures:
+- 335 s in the 1.7 per-priority table (the median drive of High incidents in
+  the baseline);
+- the `min_gain` 1 row of the tuning table in 2.7 (a real tuning result).
+The README contains no diagnosis figures either. The old 1.0 figures remain
+only in the history of `IMPLEMENTATION_NOTES2.md` (Q31–Q32), next to the 0.5
+figures in Q53.
+
+---
+
+## Q55 — Final check of the report; converting it to PDF
+
+> alright the report is all done check it so it is all uploadable
+>
+> how to easily convert this md file to pdf
+
+**Checked:**
+- the code is committed and pushed (`main` = `origin/main`), and 134 tests pass;
+- the GitHub link is correct.
+
+**Fixed in `Report2.md`:**
+- section 3 still used the old 1.0 figure (23%); it now says 26%;
+- typos: "that that", "workmpad", "delabd";
+- a leftover HTML comment in 2.7.
+
+**Problems put to Tyas:**
+- **Length.** Sections 1–3 have about 4 700 words and 71 table rows, which is
+  roughly 9–11 pages. The limit is 4 content pages.
+- **The page breaks are gone**, so the LLM disclosure does not start on its own
+  page.
+- **The disclosure** ("checking the report by adding some things I missed and
+  grammatically") understates what Claude did: it drafted 1.4–1.6 and 2.1–2.7
+  and edited 2.8. The prompt appendix is also incomplete: Prompt 46 is gone, and
+  the prompts for the drafting were never logged.
+
+**PDF:** there is no pandoc, LibreOffice or wkhtmltopdf on the machine. Suggested:
+- in the JetBrains IDE: the export action of the Markdown editor (PDF);
+- in VS Code: the "Markdown PDF" extension (it honours the page-break div);
+- or the Markdown preview, then the browser's print to PDF.
+
+---
+
+## Q56 — Add the page breaks back
+
+> add the page breaks back
+
+**Done.** `<div style="page-break-after: always;"></div>` added back before
+"## LLM usage" (the disclosure starts on its own page) and before "## Appendix —
+LLM prompts (in order)".
+
+---
+
+## Q57 — Make the report into a PDF
+
+> can you make the md file into a pdf and add it
+
+**Done.** `Report2.pdf` was added to the repo folder (not committed).
+- No pandoc or LibreOffice is installed. So `markdown` 3.11.4 was installed into
+  a scratch folder (the project `.venv` is unchanged), the report was converted
+  to HTML (A4, 10.5 pt), and headless Firefox printed it through geckodriver's
+  WebDriver print command.
+- The conversion step only adds the blank line Python-Markdown needs before a
+  list, plus line breaks in the title block. `Report2.md` itself was not
+  changed.
+- Layout checked visually: lists, tables, and the page breaks (the disclosure
+  and the appendix each start on a new page).
+- Result: 14 pages. Sections 1–3 take 8 pages, against a limit of 4 content
+  pages. The disclosure is 1 page, and the prompt appendix comes after it.
+- If `Report2.md` changes, the PDF has to be rebuilt.
+
+---
+
+## Q58 — A shortened report with the tables in an appendix
+
+> make the shortened version in a separate file also you can make the text smaller
+>
+> make the shortened version in a separate file also you can make the text smaller and add the tabels to the appendix next to the prompts
+
+**Done.** `Report2_short.md` and `Report2_short.pdf` were made. `Report2.md` was
+not changed (apart from the prompt log).
+- **Body:** sections 1–3 have about 2 200 words, down from 4 800, and take 3.2
+  pages at 9.5 pt (the limit is 4). The cuts were structural:
+  - repetitions removed;
+  - the roster list and the validator checks merged into sentences;
+  - the training-day-0 bullets dropped;
+  - each table replaced by its key figures in the text, with a reference
+    ("Table A2").
+  - Tyas's decisions, interpretation and section 3 kept their wording; only the
+    section 3 headings were made bold.
+- **Layout:** sections 1–3 → disclosure (own page) → "Appendix — Tables" (all
+  9 tables of the full report, A1–A9, with captions) → the prompt log.
+- **Build** (scratchpad):
+  - `assemble_short.py` builds the file from the short body plus the
+    disclosure, the tables and the prompt log, all taken from `Report2.md`. So
+    new prompts logged in `Report2.md` reach the short version on a rebuild.
+  - Then `build.py` (Markdown → HTML) and `print.py` (headless Firefox → PDF).
+- Every figure in the text was taken from the full report. Nothing new was
+  measured.
+
+---
+
+## Q59 — Disclosure on the same page as section 3
+
+> make the llm disclosure on the same page as 3 and add to it that ai was also used for the shortening of the report
+
+**Done, in the short version only** (`Report2_short.md` and `.pdf`). The
+assignment says "You *can* use an extra page for your LLM disclosure", so it may
+also share page 4.
+- The page break before "LLM usage" was removed: the disclosure now follows
+  section 3 on page 4. The tables appendix still starts on a new page.
+- Added to "How I used it" (Tyas's text unchanged): "AI was also used to
+  shorten the report to the page limit and to move the tables to the appendix."
+- The full `Report2.md` keeps its own disclosure page and its original text.
+
+---
+
+## Q60 — Fill the free half page
+
+> you still have half a page so include a bit more again
+
+**Done** (`Report2_short.md` and `.pdf`). Page 4 now ends just after the
+disclosure; sections 1–3 plus the disclosure take exactly 4 pages.
+- Back in the body:
+  - in 1.2, Tyas's reason for decision 2 (the deadline counts when the whole
+    team is on scene);
+  - in 1.3, Tyas's roster facts (shifts start on the hour with 2–7
+    responders; the longest job was 54 min, the median 23 min);
+  - in 1.7, Tyas's training-day-0 bullets (verbatim) and the "why late" table
+    (late Critical: 66% late on the drive alone);
+  - in 2.4, the forecast-error table;
+  - in 2.7, a compact results table: deadlines met, Critical met,
+    moves/driving, and the difference with the baseline.
+- The appendix still has all 9 tables. Each caption is now a real table
+  caption, so it stays with its table, and tables no longer split over pages.
+
+---
+
+## Q61 — Is the report ready to upload?
+
+> do you think it is now ready to be uploaded
+
+**Checked `Report2_short.pdf` against assignment §5 and §7.2–7.3.**
+
+| Requirement | Status |
+|---|---|
+| Part 1: what stayed and what changed; data, skills, shifts, behaviour; components and interaction | OK |
+| Part 2: problem, inputs, outputs, method, training, integration, checks, comparisons, results, limitations, unsuccessful behaviour | OK |
+| Part 3: why it helps, data, components and interactions, test | OK; the "why it would help" of improvement 2 is thin |
+| Implemented vs proposed kept apart | OK |
+| GitHub link prominent | OK (graders must be able to open the repo) |
+| 4 content pages + disclosure | OK (exactly 4 with the disclosure) |
+| §7.3 tools and purposes | Incomplete: does not mention that Claude drafted parts of sections 1–2 |
+| §7.3 how generated code, explanations and claims were checked | Only code (tests) is mentioned, not the report's claims |
+| Proofreading | "some things i missed and grammatically" is ungrammatical |
+| Prompt appendix "(in order)" | Not complete: prompts Tyas asked not to log are missing (e.g. 46) |
+
+**Answer:** the layout and content are ready. The disclosure is the remaining
+risk (§7.2–7.3 and the oral defence). The wording is Tyas's to choose. Also:
+commit and push the report files, and check that the repo is accessible.

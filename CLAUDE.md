@@ -17,8 +17,8 @@
   - Copy it into the repo only after I approve.
 - **Never `git commit` or push.** I commit myself.
 - **Log everything:**
-  - every prompt of mine goes verbatim into `Report2.md`, section "LLM usage →
-    Prompts (in order)", as `**Prompt N:**`;
+  - every prompt of mine goes verbatim into `Report2.md`, section "Appendix — LLM
+    prompts (in order)" (at the end of the file), as `**Prompt N:**`;
   - every question and answer goes into `IMPLEMENTATION_NOTES2.md`, as
     `## QN — title` (decisions, code, checks, measurements).
 - **Do not write report sections 1–3 for me.** The assignment forbids
