@@ -10,6 +10,8 @@ working directory. The plan is also validated and a short summary is printed.
 ``--forecast`` turns on repositioning of idle responders by the learned demand
 forecast (Phase B). The model is trained for the generator's city, so this
 only works on generated days. Without it, the plan is the baseline.
+``--forecast last-hour`` uses the same rule with the non-learned forecast "the
+last hour repeats" instead of the network (the control).
 """
 
 from __future__ import annotations

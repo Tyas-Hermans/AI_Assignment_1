@@ -258,3 +258,40 @@ def test_run_py_with_and_without_forecast(tmp_path):
     assert entrypoint.main(["run.py", str(folder), str(tmp_path / "fc"), "--forecast", MODEL]) == 0
     assert "Reposition" not in (tmp_path / "base" / "statistics.txt").read_text(encoding="utf-8")
     assert "Reposition moves:" in (tmp_path / "fc" / "statistics.txt").read_text(encoding="utf-8")
+
+
+# --- the control: the same rule with the non-learned forecast ---------------- #
+
+def test_the_control_uses_the_non_learned_forecast_with_the_same_rule():
+    from ers.data_loader import load_scenario
+    from ers.forecast import last_hour_forecast
+    from ers.graph import PlanningParams
+    from ers.planner import LAST_HOUR, _build_graph, make_repositioner
+    from ers.release import CITY_DIR
+
+    graph = _build_graph(load_scenario(CITY_DIR, load_incidents=False), PlanningParams())
+    control = make_repositioner(graph, LAST_HOUR)
+    learned = make_repositioner(graph, MODEL)
+    assert control.forecast is last_hour_forecast
+    assert learned.forecast is not last_hour_forecast
+    # Only the forecast differs: same regions, same frozen settings.
+    assert control.region_of == learned.region_of
+    assert control.config == learned.config == RepositionConfig()
+    assert make_repositioner(graph, None) is None
+
+
+def test_evaluate_runs_the_control(tmp_path, forecast_day):
+    import evaluate
+    from ers.planner import LAST_HOUR
+
+    control = plan_generated_day(42, "validation", 0, forecast_path=LAST_HOUR)
+    assert validate_plan(control.scenario, control.to_plan_json()).valid
+    assert control.moves                                  # it does reposition ...
+    assert control.moves != forecast_day[0].moves         # ... but not like the network
+    out = tmp_path / "control"
+    assert evaluate.main(["evaluate.py", "--seed", "42", "--split", "validation",
+                          "--days", "1", "--policy", "last-hour", "--out", str(out)]) == 0
+    with open(out / "days.csv", newline="", encoding="utf-8") as f:
+        (row,) = list(csv.DictReader(f))
+    assert row["valid"] == "True"
+    assert int(row["reposition_moves"]) == len(control.moves)

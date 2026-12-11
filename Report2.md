@@ -269,3 +269,15 @@ yes add the README
 ```text
 is for the rest everything done in the plan
 ```
+
+**Prompt 42:**
+
+```text
+A, build the control
+```
+
+**Prompt 43:**
+
+```text
+yes add the control
+```

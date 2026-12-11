@@ -65,7 +65,7 @@ valid. All times are in **seconds**, distances in **metres**, speeds in **m/s**.
 ## Tests
 
 ```bash
-python -m pytest -q        # 132 tests, about 50 s
+python -m pytest -q        # 134 tests, about 50 s
 ```
 
 The suite covers each component (a hand-checkable Bayes posterior, HMM beliefs
@@ -173,6 +173,10 @@ scenarios give the same plans as before.
   chosen on the validation days), the drive takes at most 600 s, and it
   arrives before its shift ends. A responder whose skill an open incident still
   needs is not moved.
+- **Control.** `--policy last-hour` (`evaluate.py`) or `--forecast last-hour`
+  (`run.py`) runs the same rule with the same settings, but with the
+  non-learned forecast "the last hour repeats" instead of the network. This
+  separates the effect of *learning* from the effect of *repositioning at all*.
 - **Interruptible moves.** A responder on a reposition move can still be
   dispatched. It leaves from the next node it reaches, and the move is cut
   there (`ers/allocation.py`).
@@ -221,7 +225,15 @@ python evaluate.py --seed 73 --split evaluation --days 8 --out results/baseline_
 python evaluate.py --seed 73 --split evaluation --days 8 --policy forecast --out results/forecast_evaluation
 python compare.py results/baseline_evaluation results/forecast_evaluation --out results/comparison_evaluation.txt
 
-# 5. One day, with and without repositioning
+# 5. The control: same rule, non-learned forecast "the last hour repeats"
+python evaluate.py --seed 42 --split validation --days 24 --policy last-hour --out results/lasthour_validation
+python compare.py results/baseline_validation results/lasthour_validation --out results/comparison_lasthour_validation.txt
+python compare.py results/tuning_validation/min_gain_0.5 results/lasthour_validation --out results/comparison_network_vs_lasthour_validation.txt
+python evaluate.py --seed 73 --split evaluation --days 8 --policy last-hour --out results/lasthour_evaluation
+python compare.py results/baseline_evaluation results/lasthour_evaluation --out results/comparison_lasthour_evaluation.txt
+python compare.py results/forecast_evaluation results/lasthour_evaluation --out results/comparison_network_vs_lasthour_evaluation.txt
+
+# 6. One day, with and without repositioning
 python run.py data/Evaluation/Scenario1 out/baseline
 python run.py data/Evaluation/Scenario1 out/forecast --forecast models/forecast.npz
 ```
@@ -242,6 +254,8 @@ days higher / lower / equal.
 | `results/tuning_validation/` | forecast policy with `min_gain` 0.5 / 1 / 2 / 4 on the validation days, each compared with the baseline |
 | `results/baseline_evaluation/`, `results/forecast_evaluation/` | both policies on the 8 evaluation days |
 | `results/comparison_evaluation.txt` | the paired comparison of the frozen evaluation |
+| `results/lasthour_validation/`, `results/lasthour_evaluation/` | the control (same rule, non-learned forecast) on both sets of days |
+| `results/comparison_lasthour_*.txt`, `results/comparison_network_vs_lasthour_*.txt` | the control against the baseline, and the network against the control |
 | `models/config.json` | training settings, hold-out loss per hidden size, forecast errors on the validation days |
 
 ## Tests
@@ -253,7 +267,7 @@ days higher / lower / equal.
 | `tests/test_validator.py`, `tests/test_stats.py`, `tests/test_evaluate.py` | validator, statistics, evaluation files |
 | `tests/test_forecast.py` | regions, features and targets, reference forecasts |
 | `tests/test_mlp.py` | numerical gradient check, training, save/load, the training script |
-| `tests/test_reposition.py` | the rule, interrupted moves, the validator's move checks, the baseline unchanged |
+| `tests/test_reposition.py` | the rule, interrupted moves, the validator's move checks, the baseline unchanged, the control |
 | `tests/test_compare.py` | the paired comparison |
 
 ## Assumptions and limitations (Assignment 2)

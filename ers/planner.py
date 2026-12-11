@@ -86,14 +86,27 @@ def _build_graph(scenario: Scenario, params: PlanningParams) -> PlanningGraph:
     return build_planning_graph(scenario, status_beliefs, traffic_beliefs, params)
 
 
+# Instead of a model file: the control run, with the same repositioning rule but
+# the non-learned forecast "the last hour repeats" (ers.forecast.last_hour_forecast).
+LAST_HOUR = "last-hour"
+
+
 def make_repositioner(graph: PlanningGraph, forecast_path: Optional[str],
                       config: RepositionConfig = RepositionConfig()) -> Optional[Repositioner]:
-    """Load the saved forecast model and build the repositioner (None: baseline)."""
+    """Build the repositioner (None: baseline).
+
+    ``forecast_path`` is a saved ForecastModel, or ``LAST_HOUR`` for the control
+    that separates the effect of learning from the effect of repositioning.
+    """
     if forecast_path is None:
         return None
-    from .forecast import station_regions  # numpy is only needed with a model
-    from .mlp import ForecastModel
-    return Repositioner(ForecastModel.load(forecast_path), station_regions(graph), config)
+    from .forecast import last_hour_forecast, station_regions
+    if forecast_path == LAST_HOUR:
+        forecast = last_hour_forecast
+    else:
+        from .mlp import ForecastModel  # numpy is only needed with a model
+        forecast = ForecastModel.load(forecast_path)
+    return Repositioner(forecast, station_regions(graph), config)
 
 
 def plan_scenario(

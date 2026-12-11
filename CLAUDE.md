@@ -64,6 +64,9 @@
     - Evaluation (seed 73, 8 days): 52.70% → 53.14% met (+0.44, se 0.69);
       within the noise.
 - **README.md is updated for Assignment 2** (Q37–Q38).
+- **The control is done** (Q39–Q41): `--policy last-hour`, the same rule with the
+  non-learned forecast; results in `results/lasthour_*` and
+  `results/comparison_*lasthour*`.
 - **Next: the report (Phase D), written by Tyas.** Only help with structure,
   polishing and the LLM-disclosure page. Remind Tyas to add the GitHub link and
   to commit.

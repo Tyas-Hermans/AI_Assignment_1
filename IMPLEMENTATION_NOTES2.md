@@ -1737,3 +1737,71 @@ of *learning* from the effect of *repositioning at all*.
 
 **Put to Tyas:** do the control (A) or leave it out and name it as a limitation
 (B).
+
+---
+
+## Q40 — Build the control (repositioning with a non-learned forecast)
+
+> A, build the control
+
+**Built in a scratch copy** (not in the repo yet):
+- `ers/planner.py`:
+  - `LAST_HOUR = "last-hour"`;
+  - `make_repositioner` uses `last_hour_forecast` (B1) for it, and the saved
+    network otherwise. Same rule, same regions, same frozen settings.
+- `evaluate.py`: `--policy last-hour`, plus a docstring example.
+- `run.py`: the docstring mentions `--forecast last-hour`. It works without a
+  code change, because the value is passed straight to the planner.
+- `tests/test_reposition.py`: 2 tests.
+  - The control uses `last_hour_forecast`, with the same regions and the same
+    frozen config as the network.
+  - Validation day 0 with the control: a valid plan, with moves that differ
+    from the network's. `evaluate.py --policy last-hour` writes that same
+    number of moves.
+- 4 mutations, all caught:
+  - `evaluate.py` maps last-hour to the baseline;
+  - `evaluate.py` maps last-hour to the network;
+  - the control forecast predicts 0;
+  - the control gets other settings.
+- Full suite: 134 tests.
+- The network policy is unchanged: rerunning the 8 evaluation days gives
+  identical `days.csv` figures (apart from the runtime).
+- `README.md` (draft): the control in the learning-component section, the
+  commands as step 5, two rows in the results table, and 134 tests.
+- One run failed first because `$PY` was not quoted (a space in the repo path).
+  The rerun succeeded.
+
+**Results** (paired per day; all plans valid; facts only):
+
+| Comparison (second − first) | days | pct_met diff | se | days higher/lower/equal |
+|---|---|---|---|---|
+| control − baseline, validation | 24 | −0.48 | 0.48 | 11/13/0 |
+| network − control, validation | 24 | +0.68 (55.78 vs 55.10) | 0.53 | 12/11/1 (network higher) |
+| control − baseline, evaluation | 8 | −0.03 | 0.76 | 4/4/0 |
+| network − control, evaluation | 8 | +0.47 (53.14 vs 52.68) | 0.62 | 6/2/0 (network higher) |
+
+Other control figures on the evaluation days:
+- 85.25 moves per day (network: 97.5), about 7.5 h of driving per day;
+- Critical met: 30.44% (baseline 32.67%, network 33.20%).
+Every difference is within about one standard error.
+
+**Put to Tyas:** approval to copy into the repo:
+- `ers/planner.py`, `evaluate.py`, `run.py`, `tests/test_reposition.py`;
+- `README.md`;
+- the new results: `results/lasthour_validation/`,
+  `results/lasthour_evaluation/`, and four comparison files.
+
+---
+
+## Q41 — Add the control
+
+> yes add the control
+
+**Done.** Copied into the repo:
+- `ers/planner.py`, `evaluate.py`, `run.py`, `tests/test_reposition.py`;
+- `README.md`;
+- `results/lasthour_validation/`, `results/lasthour_evaluation/`;
+- the four comparison files (`comparison_lasthour_*`,
+  `comparison_network_vs_lasthour_*`).
+
+All of the Q1 plan is now done except the report (Phase D, Tyas).

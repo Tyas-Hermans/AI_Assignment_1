@@ -8,6 +8,11 @@ With repositioning by the learned forecast (Phase B):
     python evaluate.py --seed 42 --split validation --days 24 --policy forecast \\
         --model models/forecast.npz --out results/forecast_validation
 
+The control: the same repositioning rule with the non-learned forecast "the last
+hour repeats" instead of the network (separates learning from repositioning):
+    python evaluate.py --seed 73 --split evaluation --days 8 --policy last-hour \\
+        --out results/lasthour_evaluation
+
 Every day is generated live by the supplied generator from (seed, split, day
 index), so the results can be reproduced from the seed alone; no scenario
 folders are needed. Each plan is also checked by the validator. Writes:
@@ -30,7 +35,7 @@ import sys
 import time
 from typing import List
 
-from ers.planner import PlanResult, plan_generated_day
+from ers.planner import LAST_HOUR, PlanResult, plan_generated_day
 from ers.reposition import RepositionConfig
 from ers.stats import compute_metrics, group_teams
 from ers.validator import validate_plan
@@ -104,7 +109,10 @@ def main(argv: List[str]) -> int:
     parser.add_argument("--days", type=int, required=True, help="number of days")
     parser.add_argument("--first-day", type=int, default=0, help="first zero-based day index")
     parser.add_argument("--demand-scale", type=float, default=1.0)
-    parser.add_argument("--policy", choices=("baseline", "forecast"), default="baseline")
+    parser.add_argument("--policy", choices=("baseline", "forecast", "last-hour"),
+                        default="baseline",
+                        help="forecast: reposition with the trained network; last-hour: "
+                             "the same rule with the non-learned forecast (control)")
     parser.add_argument("--model", default="models/forecast.npz",
                         help="saved forecast model (only with --policy forecast)")
     parser.add_argument("--min-gain", type=float, default=RepositionConfig.min_gain)
@@ -118,7 +126,8 @@ def main(argv: List[str]) -> int:
         started = time.perf_counter()
         result = plan_generated_day(
             args.seed, args.split, day, args.demand_scale,
-            forecast_path=args.model if args.policy == "forecast" else None,
+            forecast_path={"baseline": None, "forecast": args.model,
+                           "last-hour": LAST_HOUR}[args.policy],
             reposition=RepositionConfig(min_gain=args.min_gain, max_move=args.max_move),
         )
         runtime = time.perf_counter() - started
