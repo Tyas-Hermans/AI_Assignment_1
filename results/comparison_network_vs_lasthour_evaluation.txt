@@ -1,0 +1,20 @@
+First:  results/forecast_evaluation
+Second: results/lasthour_evaluation
+Days: 8 (paired; difference = second - first)
+
+figure                        first     second      diff        sd       se  higher/lower/equal
+pct_met                       53.14      52.68     -0.47      1.77     0.62  2/6/0
+pct_met_Critical              33.20      30.44     -2.76      4.71     1.67  2/4/2
+pct_met_High                  54.98      53.95     -1.03      3.74     1.32  2/5/1
+pct_met_Medium                59.50      60.91     +1.41      1.69     0.60  6/0/2
+pct_met_Low                   51.54      49.87     -1.67      3.01     1.06  1/5/2
+deadlines_met                214.38     212.50     -1.88      6.88     2.43  2/6/0
+unhandled                     11.62      10.88     -0.75      2.25     0.80  2/4/2
+avg_response                1964.23    2021.19    +56.96    147.68    52.21  5/3/0
+avg_first_on_scene          1937.58    1995.08    +57.50    146.63    51.84  5/3/0
+overtime_jobs                 47.75      49.12     +1.38      4.17     1.48  4/2/2
+overtime_total_s           30948.82   32291.53  +1342.71   3571.56  1262.74  5/3/0
+reposition_moves              97.50      85.25    -12.25     14.55     5.14  2/6/0
+reposition_interrupted         7.00       5.75     -1.25      2.82     1.00  3/4/1
+reposition_drive_s         33228.05   27026.98  -6201.07   6071.41  2146.57  2/6/0
+runtime_s                      4.41       4.31     -0.09      0.60     0.21  3/5/0

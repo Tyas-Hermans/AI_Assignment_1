@@ -1,0 +1,20 @@
+First:  results/tuning_validation/min_gain_0.5
+Second: results/lasthour_validation
+Days: 24 (paired; difference = second - first)
+
+figure                        first     second      diff        sd       se  higher/lower/equal
+pct_met                       55.78      55.10     -0.68      2.62     0.53  11/12/1
+pct_met_Critical              30.47      28.48     -1.98      5.94     1.21  10/12/2
+pct_met_High                  59.51      57.54     -1.97      4.48     0.92  9/14/1
+pct_met_Medium                63.94      64.22     +0.29      2.89     0.59  16/6/2
+pct_met_Low                   51.72      52.20     +0.48      4.67     0.95  13/9/2
+deadlines_met                227.08     224.08     -3.00     10.86     2.22  11/12/1
+unhandled                     11.92      12.88     +0.96      2.24     0.46  13/4/7
+avg_response                1804.51    1791.80    -12.72    106.50    21.74  11/13/0
+avg_first_on_scene          1779.17    1767.98    -11.19    106.04    21.65  10/14/0
+overtime_jobs                 45.71      46.17     +0.46      3.79     0.77  13/11/0
+overtime_total_s           30492.18   30883.22   +391.04   3305.44   674.72  13/11/0
+reposition_moves             107.12      92.38    -14.75     12.40     2.53  2/21/1
+reposition_interrupted         6.54       7.00     +0.46      3.35     0.68  12/8/4
+reposition_drive_s         37724.86   30374.97  -7349.89   5058.83  1032.63  1/23/0
+runtime_s                      3.66       3.50     -0.16      0.48     0.10  7/17/0
